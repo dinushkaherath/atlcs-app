@@ -1,7 +1,8 @@
 import {api,sendUploadPart} from '../api.js';
-import {esc,heading,empty,linkButton,icon,iconButton,notice,confirmAction,showDialog,openShareLink,addFieldClear,initialProfile} from '../ui.js';
+import {esc,heading,empty,linkButton,icon,iconButton,notice,confirmAction,showDialog,openShareLink,addFieldClear,initialProfile,get,put} from '../ui.js';
 import {jsonRequest,protectInput,protectDialog} from './forms.js';
 import {openAlbumViewer,sizeLabel,durationLabel,dayFormat} from './album-viewer.js';
+import {photoLibrary,fetchFile,canShareFiles,shareFiles,shareLimit} from './save-to-photos.js';
 import {cancelUploads,follow,startUpload} from './uploads.js';
 
 // Each album's uploads outlive its page: leaving asks to continue in the background or cancel, and coming back shows the same queue.
@@ -15,6 +16,9 @@ const roleNames={viewer:'Can view',contributor:'Can add photos',manager:'Manager
 const roleNotes={viewer:'Can view and download',contributor:'Can also add photos and videos and remove their own',manager:'Can also change the album, remove anything and choose who has access'};
 const audienceNames={members:'Only people added to the album',community:'Everyone with ACS community access'};
 const base=id=>'albums/'+id;
+// Tile sizes from largest to smallest; the choice is kept on this device.
+const densityNames=['Large','Medium','Small'];
+const densityKey='album-density';
 const itemURL=(album,item,query='')=>'/api/albums/'+album+'/items/'+item+query;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -222,7 +226,8 @@ async function sendLarge(album,file,fields,signal,progress,maxLarge){
 function albumPage(view,id,startItem){
   view.classList.add('gallery-page','album-page');
   view.innerHTML='<p class="muted gallery-status" role="status">Loading album…</p>';
-  let album=null,next=null,type='all',controller,selecting=false,viewer=null;
+  let album=null,next=null,type='all',controller,selecting=false,viewer=null,moreObserver=null;
+  let density=Math.min(2,Math.max(0,Number(get(densityKey,1))||0));
   const items=new Map(),selected=new Set();
   if(!albumUploads.has(id))albumUploads.set(id,{entries:[],queue:[],uploading:new Set(),abort:new AbortController(),failed:0,finished:0,job:null});
   const S=albumUploads.get(id);
@@ -234,23 +239,26 @@ function albumPage(view,id,startItem){
       '<div class="gallery-heading-actions">'+iconButton('share','Share album link',{attributes:'data-share'})+
       iconButton(album.canManage?'personPlus':'users',album.canManage?'People and access':'Who can add photos',{attributes:'data-people'})+
       (album.canManage?iconButton('settings','Album settings',{attributes:'data-settings'}):'')+'</div></header>'+
+      '<section class="album-hero"><span class="album-hero-cover" data-hero-cover aria-hidden="true">'+icon('photo')+'</span><div class="album-hero-text">'+
       (album.description?'<p class="album-description">'+esc(album.description)+'</p>':'')+
       '<p class="muted album-meta" data-meta></p>'+
-      (album.canUpload?'<div class="album-upload"><label class="button primary album-add">'+icon('upload')+'<span>Add photos and videos</span><input type="file" multiple accept="'+accept+'" hidden data-files></label><div class="album-queue" data-queue hidden aria-live="polite"></div></div>':
+      (people.length?'<div class="album-faces" aria-label="'+esc('People who can add photos: '+people.map(p=>p.name).join(', '))+'">'+people.slice(0,6).map(p=>'<span class="library-share-avatar" title="'+esc(p.name)+'">'+esc(p.name.trim()[0]?.toUpperCase()??'?')+'</span>').join('')+(people.length>6?'<span class="library-share-avatar album-faces-more">+'+(people.length-6)+'</span>':'')+'</div>':'')+
+      '</div></section>'+
+      (album.canUpload?'<div class="album-upload"><div class="album-queue" data-queue hidden aria-live="polite"></div></div>':
         '<p class="muted album-view-only">'+icon('lock')+' You can view and download. Ask an album manager if you would like to add photos.</p>')+
       '<div class="gallery-toolbar"><div class="gallery-filters" role="group" aria-label="Show">'+[['all','All'],['image','Photos'],['video','Videos'],...(album.canUpload?[['mine','Mine']]:[])].map(([value,label])=>
         '<button type="button" data-filter="'+value+'" aria-pressed="'+(value===type)+'">'+label+'</button>').join('')+'</div>'+
-      '<button type="button" class="button outline album-select-toggle" data-select aria-pressed="false">'+icon('check')+'<span>Select</span></button></div>'+
-      '<div class="album-selection" data-selection hidden><span data-selected-count>0 selected</span><button type="button" class="button outline" data-download-selected>'+icon('download')+'Download</button>'+
+      '<div class="album-toolbar-end"><div class="album-density" role="group" aria-label="Tile size">'+iconButton('gridLarge','Larger tiles',{attributes:'data-density="-1"'})+iconButton('gridSmall','Smaller tiles',{attributes:'data-density="1"'})+'</div>'+
+      '<button type="button" class="button outline album-select-toggle" data-select aria-pressed="false">'+icon('check')+'<span>Select</span></button></div></div>'+
+      '<div class="album-selection" data-selection hidden><span data-selected-count>0 selected</span>'+(photoLibrary()?'<button type="button" class="button primary album-save-photos" data-save-selected>'+icon('download')+'<span>Save to Photos</span></button>':'')+'<button type="button" class="button outline" data-download-selected>'+icon('download')+(photoLibrary()?'Files':'Download')+'</button>'+
       (album.canManage?'<button type="button" class="button outline" data-cover-selected>'+icon('photo')+'Use as cover</button>':'')+
       '<button type="button" class="button outline danger" data-remove-selected>'+icon('trash')+'Remove</button></div>'+
-      '<p class="muted gallery-status" role="status" data-status></p><div class="gallery-grid album-grid" data-grid></div><button class="button outline gallery-more" type="button" data-more hidden>Load more</button>';
+      '<p class="muted gallery-status" role="status" data-status></p><div class="album-days" data-grid data-density="'+density+'"></div><button class="button outline gallery-more" type="button" data-more hidden>Load more</button>';
     drawMeta();
     view.querySelector('[data-share]').onclick=event=>openShareLink('#albums/'+album.id,album.title,event.currentTarget);
     view.querySelector('[data-people]').onclick=event=>album.canManage?managePeople(event.currentTarget):showContributors(event.currentTarget,people);
     view.querySelector('[data-settings]')?.addEventListener('click',event=>editSettings(event.currentTarget));
-    const files=view.querySelector('[data-files]');
-    if(files)files.onchange=()=>{addFiles([...files.files]);files.value='';};
+    drawAddButton();
     // The upload area tells the uploads module this album is on screen, so the tray leaves its uploads out.
     const uploads=view.querySelector('.album-upload');
     if(uploads){uploads.dataset.uploadQuiet='';follow('album:'+id,uploads,route=>route==='albums/'+id);}
@@ -262,10 +270,102 @@ function albumPage(view,id,startItem){
     };
     view.querySelector('[data-select]').onclick=()=>setSelecting(!selecting);
     view.querySelector('[data-more]').onclick=()=>load(false);
+    for(const button of view.querySelectorAll('[data-density]'))button.onclick=()=>setDensity(density+Number(button.dataset.density));
+    setDensity(density);
+    bindGrid();
+    // More items load as the end of the grid comes near; the button stays for when that cannot run.
+    if(typeof IntersectionObserver==='function'){
+      moreObserver?.disconnect();
+      moreObserver=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)&&next!==null&&!controller?.loading)void load(false);},{rootMargin:'700px'});
+      moreObserver.observe(view.querySelector('[data-more]'));
+    }
     view.querySelector('[data-download-selected]').onclick=downloadSelected;
+    view.querySelector('[data-save-selected]')?.addEventListener('click',()=>{void saveSelected();});
     view.querySelector('[data-remove-selected]').onclick=removeSelected;
     view.querySelector('[data-cover-selected]')?.addEventListener('click',useAsCover);
     drawQueue();
+  }
+  // Add photos and videos floats in the bottom corner, above the tabs, in the app shell beside the notices.
+  let addButton=null;
+  function drawAddButton(){
+    addButton?.remove();addButton=null;
+    document.documentElement.classList.toggle('album-add-on',Boolean(album.canUpload));
+    if(!album.canUpload)return;
+    const shell=document.querySelector('#notice')?.parentElement??document.body;
+    addButton=document.createElement('div');
+    addButton.className='album-add-float';
+    addButton.innerHTML='<button type="button" class="album-add-button" aria-label="Add photos and videos" title="Add photos and videos">'+icon('plus')+'</button><input type="file" multiple accept="'+accept+'" hidden data-files>';
+    const files=addButton.querySelector('[data-files]');
+    addButton.querySelector('button').onclick=()=>files.click();
+    files.onchange=()=>{addFiles([...files.files]);files.value='';};
+    shell.append(addButton);
+  }
+  function drawCover(){
+    const holder=view.querySelector('[data-hero-cover]');
+    if(!holder)return;
+    const chosen=(album.cover&&items.get(album.cover))||[...items.values()].find(i=>i.thumb||i.mime.startsWith('image/'));
+    const coverId=album.cover||chosen?.id;
+    if(!coverId){holder.innerHTML=icon('photo');delete holder.dataset.cover;return;}
+    if(holder.dataset.cover===coverId)return;
+    holder.dataset.cover=coverId;
+    holder.innerHTML='<img alt="" decoding="async" src="'+esc(itemURL(album.id,coverId,'?size=thumb'))+'">';
+    holder.querySelector('img').onerror=()=>{holder.innerHTML=icon('photo');};
+  }
+  function setDensity(value){
+    density=Math.min(2,Math.max(0,value));put(densityKey,density);
+    const grid=view.querySelector('[data-grid]');
+    if(grid)grid.dataset.density=String(density);
+    const [bigger,smaller]=view.querySelectorAll('[data-density]');
+    if(bigger){bigger.disabled=density===0;smaller.disabled=density===2;bigger.title='Larger tiles';smaller.title='Smaller tiles';}
+  }
+  // Pinching the grid, or Ctrl and the wheel (a trackpad pinch), changes the tile size.
+  // Arrow keys move between tiles the way they are laid out.
+  function bindGrid(){
+    const grid=view.querySelector('[data-grid]'),touches=new Map();
+    let pinch=null,wheel=0,wheelTimer=0;
+    grid.addEventListener('pointerdown',event=>{
+      if(event.pointerType!=='touch')return;
+      touches.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if(touches.size===2){const [a,b]=[...touches.values()];pinch={start:Math.hypot(a.x-b.x,a.y-b.y),done:false};}
+    });
+    grid.addEventListener('pointermove',event=>{
+      if(!touches.has(event.pointerId))return;
+      touches.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if(!pinch||pinch.done||touches.size<2)return;
+      const [a,b]=[...touches.values()],ratio=Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,pinch.start);
+      if(ratio>1.3||ratio<.77){pinch.done=true;setDensity(density+(ratio>1?-1:1));}
+    });
+    for(const type of ['pointerup','pointercancel'])grid.addEventListener(type,event=>{touches.delete(event.pointerId);if(touches.size<2)pinch=null;});
+    grid.addEventListener('wheel',event=>{
+      if(!event.ctrlKey)return;
+      event.preventDefault();
+      wheel+=event.deltaY;clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>{wheel=0;},250);
+      if(Math.abs(wheel)>40){setDensity(density+(wheel>0?1:-1));wheel=wheel>0?-Infinity:Infinity;}
+    },{passive:false});
+    grid.addEventListener('keydown',event=>{
+      const from=event.target.closest('.gallery-thumbnail');
+      if(!from||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)||event.altKey||event.ctrlKey||event.metaKey)return;
+      const buttons=[...grid.querySelectorAll('.gallery-thumbnail')],at=buttons.indexOf(from);
+      let target;
+      if(event.key==='ArrowLeft')target=buttons[at-1];
+      else if(event.key==='ArrowRight')target=buttons[at+1];
+      else if(event.key==='Home')target=buttons[0];
+      else if(event.key==='End')target=buttons.at(-1);
+      else{
+        // The nearest tile in the next row up or down, crossing into the next day if needed.
+        const box=from.getBoundingClientRect(),down=event.key==='ArrowDown',x=box.left+box.width/2;
+        let best=Infinity;
+        for(const button of buttons){
+          const r=button.getBoundingClientRect();
+          const gap=down?r.top-box.bottom:box.top-r.bottom;
+          if(gap<-2)continue;
+          const score=gap*4+Math.abs(r.left+r.width/2-x);
+          if(score<best){best=score;target=button;}
+        }
+      }
+      if(!target)return;
+      event.preventDefault();target.focus();target.scrollIntoView({block:'nearest'});
+    });
   }
   function drawMeta(){
     const meta=view.querySelector('[data-meta]');
@@ -293,7 +393,7 @@ function albumPage(view,id,startItem){
       onRoute:shown=>{route(shown);if(!shown)viewer=null;},
       onCaption:changed=>{const tileButton=view.querySelector('.album-tile[data-item="'+changed.id+'"] button');if(tileButton)tileButton.title=changed.caption||changed.name;},
       onCover:async chosen=>{
-        try{const result=await api(base(album.id),jsonRequest('PUT',{cover:chosen.id,revision:album.revision}));album={...album,...result.album};notice('Album cover changed.');}
+        try{const result=await api(base(album.id),jsonRequest('PUT',{cover:chosen.id,revision:album.revision}));album={...album,...result.album};drawCover();notice('Album cover changed.');}
         catch(error){notice(error.message);}
       },
       onRemove:async removed=>{
@@ -308,6 +408,7 @@ function albumPage(view,id,startItem){
     const day=article?.closest('.album-day');
     article?.remove();items.delete(removed.id);selected.delete(removed.id);
     if(day&&!day.querySelector('.album-tile'))day.remove();
+    countDays();drawCover();
     if(album.counts){album.counts[removed.mime.startsWith('video/')?'videos':'photos']--;album.counts.total--;drawMeta();}
     syncSelection();
   }
@@ -318,10 +419,24 @@ function albumPage(view,id,startItem){
     if(!section){
       const today=new Date().toDateString(),yesterday=new Date(Date.now()-86400000).toDateString();
       section=document.createElement('section');section.className='gallery-month album-day';section.dataset.day=key;
-      section.innerHTML='<h2>'+esc(key===today?'Today':key===yesterday?'Yesterday':dayFormat.format(date))+'</h2><div class="gallery-grid"></div>';
+      const label=key===today?'Today':key===yesterday?'Yesterday':dayFormat.format(date);
+      section.innerHTML='<header class="album-day-head"><h2>'+esc(label)+' <small data-day-count></small></h2><button type="button" class="button outline album-day-select" data-day-select>'+icon('check')+'<span>Select day</span></button></header><div class="gallery-grid"></div>';
+      section.querySelector('[data-day-select]').onclick=()=>{
+        const tiles=[...section.querySelectorAll('.album-tile')],all=tiles.every(t=>selected.has(t.dataset.item));
+        for(const t of tiles){if(all){selected.delete(t.dataset.item);t.removeAttribute('aria-selected');}else{selected.add(t.dataset.item);t.setAttribute('aria-selected','true');}}
+        syncSelection();
+      };
       if(prepend)root.prepend(section);else root.append(section);
     }
     return section.querySelector('.gallery-grid');
+  }
+  function countDays(){
+    for(const section of view.querySelectorAll('.album-day')){
+      const tiles=section.querySelectorAll('.album-tile');
+      section.querySelector('[data-day-count]').textContent=tiles.length+' '+(tiles.length===1?'item':'items');
+      const select=section.querySelector('[data-day-select] span');
+      if(select)select.textContent=[...tiles].every(t=>selected.has(t.dataset.item))&&tiles.length?'Clear day':'Select day';
+    }
   }
 
   function tile(item,{prepend=false}={}){
@@ -335,12 +450,17 @@ function albumPage(view,id,startItem){
     const preview=item.thumb||image?'<img loading="lazy" decoding="async" alt="" src="'+esc(url+'?size=thumb')+'">':
       '<video muted playsinline preload="metadata" data-src="'+esc(url)+'#t=0.1" aria-hidden="true"></video>';
     article.innerHTML='<button type="button" class="gallery-thumbnail" aria-label="'+esc(label)+'" title="'+esc(item.caption||item.name)+'">'+preview+
-      (image?'':'<span class="gallery-video-badge album-duration" aria-hidden="true">'+icon('play')+(item.duration?'<span>'+durationLabel(item.duration)+'</span>':'')+'</span>')+'<span class="album-check" aria-hidden="true">'+icon('check')+'</span></button>';
+      (image?'':'<span class="gallery-video-badge album-duration" aria-hidden="true">'+icon('play')+(item.duration?'<span>'+durationLabel(item.duration)+'</span>':'')+'</span>')+'<span class="album-check" aria-hidden="true">'+icon('check')+'</span>'+
+      '<span class="album-tile-meta" aria-hidden="true"><strong>'+esc(item.uploader)+'</strong>'+(item.caption?'<span>'+esc(item.caption)+'</span>':'')+'</span></button>';
     if(prepend)grid.prepend(article);else grid.append(article);
     const button=article.querySelector('button'),video=article.querySelector('video[data-src]');
     if(video){if(thumbnailObserver)thumbnailObserver.observe(video);else{video.src=video.dataset.src;delete video.dataset.src;}}
     const img=article.querySelector('img');
-    if(img)img.onerror=()=>{img.replaceWith(Object.assign(document.createElement('span'),{className:'album-cover-empty',innerHTML:icon(image?'photo':'video')}));};
+    if(img){
+      const shown=()=>img.classList.add('is-loaded');
+      if(img.complete&&img.naturalWidth)shown();else img.onload=shown;
+      img.onerror=()=>{img.replaceWith(Object.assign(document.createElement('span'),{className:'album-cover-empty',innerHTML:icon(image?'photo':'video')}));};
+    }
     button.onclick=()=>{
       if(selecting){toggleSelected(item.id,article);return;}
       openItem(item,button);
@@ -366,6 +486,7 @@ function albumPage(view,id,startItem){
       }
       for(const item of data.items)tile(item);
       next=data.next;
+      countDays();drawCover();viewer?.itemsChanged?.();
       const statusNow=view.querySelector('[data-status]'),moreNow=view.querySelector('[data-more]');
       moreNow.hidden=next===null;moreNow.disabled=false;
       statusNow.textContent=items.size?'':type==='all'?(album.canUpload?'No photos or videos yet. Add the first ones.':'No photos or videos yet.'):'Nothing to show here.';
@@ -447,7 +568,7 @@ function albumPage(view,id,startItem){
   // A finished upload shows in the album page that is open now.
   S.added=item=>{
     if(type==='all'||type==='mine'||item.mime.startsWith(type+'/')){
-      tile(item,{prepend:true});
+      tile(item,{prepend:true});countDays();drawCover();viewer?.itemsChanged?.();
       const status=view.querySelector('[data-status]');if(status){status.textContent='';status.classList.remove('gallery-empty');}
     }
     if(album.counts){album.counts[item.mime.startsWith('video/')?'videos':'photos']++;drawMeta();}
@@ -494,8 +615,17 @@ function albumPage(view,id,startItem){
     if(!bar)return;
     bar.hidden=!selecting;
     bar.querySelector('[data-selected-count]').textContent=selected.size+' selected';
+    countDays();
     const chosen=[...selected].map(i=>items.get(i)).filter(Boolean);
     bar.querySelector('[data-download-selected]').disabled=!chosen.length;
+    const save=bar.querySelector('[data-save-selected]');
+    if(save){
+      const key=chosen.map(i=>i.id).sort().join();
+      if(prepared&&prepared.key!==key){prepared.abort.abort();prepared=null;}
+      save.disabled=!chosen.length||Boolean(prepared&&!prepared.files);
+      save.classList.toggle('is-ready',Boolean(prepared?.files));
+      save.querySelector('span').textContent=prepared?.files?'Tap to save '+prepared.files.length+' to Photos':prepared?'Preparing '+prepared.done+' of '+chosen.length+'…':'Save to Photos';
+    }
     bar.querySelector('[data-remove-selected]').disabled=!chosen.some(i=>i.canRemove);
     const cover=bar.querySelector('[data-cover-selected]');
     if(cover)cover.disabled=chosen.length!==1||!(chosen[0].thumb||chosen[0].mime.startsWith('image/'));
@@ -506,6 +636,8 @@ function albumPage(view,id,startItem){
     toggle.setAttribute('aria-pressed',String(value));
     toggle.querySelector('span').textContent=value?'Done':'Select';
     view.querySelector('[data-grid]').classList.toggle('album-selecting',value);
+    if(addButton)addButton.hidden=value;
+    view.querySelector('[data-grid]').classList.toggle('album-days-selecting',value);
     if(!value){selected.clear();for(const t of view.querySelectorAll('.album-tile[aria-selected]'))t.removeAttribute('aria-selected');}
     syncSelection();
   }
@@ -513,6 +645,43 @@ function albumPage(view,id,startItem){
     if(selected.has(itemId)){selected.delete(itemId);article.removeAttribute('aria-selected');}
     else{selected.add(itemId);article.setAttribute('aria-selected','true');}
     syncSelection();
+  }
+  // Saving several to Photos: the first tap fetches them, the second opens one share sheet for all.
+  let prepared=null;
+  async function saveSelected(){
+    const chosen=[...selected].map(i=>items.get(i)).filter(Boolean);
+    if(!chosen.length)return;
+    if(prepared?.files){
+      const files=prepared.files;
+      prepared=null;syncSelection();
+      const result=await shareFiles(files);
+      if(result==='failed')notice('The share sheet could not open. Try again, or use Files.');
+      return;
+    }
+    if(prepared)return;
+    const total=chosen.reduce((sum,i)=>sum+i.size,0);
+    if(chosen.length>50||total>shareLimit){notice('Choose up to 50 items and '+sizeLabel(shareLimit)+' at a time to save to Photos. These come to '+sizeLabel(total)+'.');return;}
+    const job={key:chosen.map(i=>i.id).sort().join(),abort:new AbortController(),done:0,files:null};
+    prepared=job;syncSelection();
+    try{
+      const files=new Array(chosen.length);
+      let next=0;
+      // Two at a time keeps memory and the connection reasonable.
+      await Promise.all([0,1].map(async()=>{
+        while(next<chosen.length){
+          const at=next++,entry=chosen[at];
+          files[at]=await fetchFile(itemURL(album.id,entry.id),entry.name,entry.mime,{signal:job.abort.signal});
+          job.done++;if(prepared===job)syncSelection();
+        }
+      }));
+      if(prepared!==job)return;
+      const usable=files.filter(file=>canShareFiles([file]));
+      if(!usable.length){prepared=null;syncSelection();notice('Photos cannot take these files. Use Files instead.');return;}
+      if(usable.length<files.length)notice((files.length-usable.length)+' of these cannot go to Photos and were left out.');
+      job.files=usable;syncSelection();
+    }catch{
+      if(prepared===job){prepared=null;syncSelection();notice('Some files could not be loaded. Try again.');}
+    }
   }
   async function downloadSelected(){
     const chosen=[...selected].map(i=>items.get(i)).filter(Boolean);
@@ -538,7 +707,7 @@ function albumPage(view,id,startItem){
     const [itemId]=selected;
     try{
       const result=await api(base(album.id),jsonRequest('PUT',{cover:itemId,revision:album.revision}));
-      album={...album,...result.album};notice('Album cover changed.');setSelecting(false);
+      album={...album,...result.album};drawCover();notice('Album cover changed.');setSelecting(false);
     }catch(error){notice(error.message);}
   }
 
@@ -660,6 +829,6 @@ function albumPage(view,id,startItem){
     drawPeople();view.append(dialog);showDialog(dialog);find('[name=person]').focus();
   }
 
-  view.addEventListener('panelhide',()=>{controller?.abort();thumbnailObserver?.disconnect();view.querySelector('dialog.album-viewer[open]')?.close();},{once:true});
+  view.addEventListener('panelhide',()=>{addButton?.remove();addButton=null;document.documentElement.classList.remove('album-add-on');controller?.abort();thumbnailObserver?.disconnect();moreObserver?.disconnect();view.querySelector('dialog.album-viewer[open]')?.close();},{once:true});
   return load();
 }

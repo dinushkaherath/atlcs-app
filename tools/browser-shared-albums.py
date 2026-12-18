@@ -1,3 +1,4 @@
+import re
 """Staff create a shared album, add people, and only those given upload access can add photos.
 Optional arguments: an engine (chromium or webkit) and a screenshot folder."""
 import os,re,socket,sqlite3,struct,subprocess,sys,tempfile,time,zlib
@@ -42,11 +43,15 @@ def run(engine):
         db.execute("DELETE FROM account_roles WHERE user_id IN (SELECT user_id FROM profiles WHERE name<>'Grace Kim')")
       with sync_playwright() as pw:
         browser=getattr(pw,engine).launch()
-        def page(name,width):
-          c=browser.new_context(viewport={'width':width,'height':850},service_workers='block')
+        iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+        def page(name,width,phone=False):
+          c=browser.new_context(viewport={'width':width,'height':850},service_workers='block',**({'user_agent':iphone,'has_touch':True} if phone else {}))
+          if phone:
+            # The share sheet is replaced with a recorder of the files it was given.
+            c.add_init_script("window.shared=[];navigator.canShare=d=>Boolean(d&&d.files&&d.files.every(f=>f instanceof File));navigator.share=async d=>{window.shared.push(d.files.map(f=>({name:f.name,type:f.type,size:f.size})));}")
           c.add_init_script("localStorage.setItem('atlcs:browser-setup-opt-out','1');localStorage.setItem('atlcs:welcome-guide-seen','1')")
           c.add_cookies([{'name':'acs_account','value':tokens[name],'url':base}])
-          g=c.new_page();g.on('pageerror',lambda e:errors.append(str(e)));return g
+          g=c.new_page();g.on('pageerror',lambda e:(errors.append(str(e)),print('PAGEERROR',e,flush=True)));return g
         for width in (390,1200):
           title='Fall retreat %d'%width
           g=page('Grace Kim',width);g.goto(base+'/#albums')
@@ -73,7 +78,13 @@ def run(engine):
           camera=with_exif(bytes(d2.evaluate('''async()=>{const c=document.createElement('canvas');c.width=1600;c.height=1200;const x=c.getContext('2d');
             const g=x.createLinearGradient(0,0,1600,1200);g.addColorStop(0,'#f6b26b');g.addColorStop(1,'#3d85c6');x.fillStyle=g;x.fillRect(0,0,1600,1200);
             const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.9));return [...new Uint8Array(await b.arrayBuffer())];}''')))
-          with d2.expect_file_chooser() as chooser: d2.get_by_text('Add photos and videos').click()
+          # Add photos and videos floats in the bottom-right corner, above the tabs.
+          add=d2.get_by_role('button',name='Add photos and videos');expect(add).to_be_visible()
+          box=add.bounding_box();nav=d2.locator('nav').last.bounding_box()
+          assert abs(box['width']-box['height'])<2 and box['width']<70 and add.inner_text().strip()=='',box
+          assert box['x']+box['width']>width-40 and box['y']+box['height']<=nav['y'] and box['y']>850-200,(box,nav)
+          d2.screenshot(path=OUT/('add-button-%s-%d.png'%(engine,width)))
+          with d2.expect_file_chooser() as chooser: add.click()
           chooser.value.set_files([{'name':'sunrise.png','mimeType':'image/png','buffer':png(640,480,(240,170,60))},
                                    {'name':'lake.png','mimeType':'image/png','buffer':png(480,640,(40,110,200))},
                                    {'name':'IMG_2041.jpg','mimeType':'image/jpeg','buffer':camera},
@@ -107,7 +118,20 @@ def run(engine):
           expect(v.locator('.album-card').filter(has_text=title)).to_contain_text('View only')
           v.locator('.album-card').filter(has_text=title).click()
           expect(v.locator('.album-tile')).to_have_count(3,timeout=15000)
-          expect(v.get_by_text('Add photos and videos')).to_have_count(0)
+          expect(v.get_by_role('button',name='Add photos and videos')).to_have_count(0)
+          # Tiles fill the width in rows, the day heading counts them, and the tile size changes and is kept.
+          expect(v.locator('.album-day-head')).to_contain_text('3 items')
+          tile_width=v.locator('.album-tile').first.bounding_box()['width']
+          assert tile_width>width/6,tile_width
+          v.get_by_role('button',name='Larger tiles').click();expect(v.locator('[data-grid]')).to_have_attribute('data-density','0')
+          assert v.locator('.album-tile').first.bounding_box()['width']>tile_width*1.15
+          v.screenshot(path=OUT/('grid-large-%s-%d.png'%(engine,width)))
+          v.get_by_role('button',name='Smaller tiles').click();v.get_by_role('button',name='Smaller tiles').click()
+          expect(v.locator('[data-grid]')).to_have_attribute('data-density','2');expect(v.get_by_role('button',name='Smaller tiles')).to_be_disabled()
+          v.reload();expect(v.locator('[data-grid]')).to_have_attribute('data-density','2',timeout=15000)
+          v.get_by_role('button',name='Larger tiles').click()
+          expect(v.locator('.album-hero-cover img')).to_be_visible()
+          v.screenshot(path=OUT/('grid-%s-%d.png'%(engine,width)))
           v.locator('.album-tile button').first.click();viewer=v.locator('dialog.album-viewer[open]')
           expect(viewer.locator('[data-position]')).to_have_text('1 of 3')
           expect(viewer.locator('.album-viewer-who')).to_contain_text('Daniel Reyes')
@@ -115,14 +139,52 @@ def run(engine):
           expect(viewer.get_by_role('button',name='Remove from album')).to_have_count(0)
           v.keyboard.press('ArrowRight');expect(viewer.locator('[data-position]')).to_have_text('2 of 3')
           v.screenshot(path=OUT/('viewer-photo-%s-%d.png'%(engine,width)))
-          v.get_by_role('button',name='Full screen and zoom').click();expect(v.locator('dialog.photo-viewer[open]')).to_be_visible()
-          v.keyboard.press('Escape');expect(v.locator('dialog.photo-viewer[open]')).to_have_count(0)
+          # Zoom: the keyboard and a double click zoom in, Escape first returns to fit, then closes.
+          layer=viewer.locator('[data-layer]')
+          scale=lambda:v.evaluate("()=>{const t=getComputedStyle(document.querySelector('dialog.album-viewer [data-layer]')).transform;return t==='none'?1:new DOMMatrix(t).a}")
+          expect(viewer.locator('.album-viewer-full')).to_have_class(re.compile('is-ready'),timeout=15000)
+          v.keyboard.press('+');v.wait_for_timeout(400);assert scale()>1.4,scale()
+          expect(viewer.locator('.album-zoom-frame')).to_have_class(re.compile('is-zoomed'))
+          v.screenshot(path=OUT/('viewer-zoom-%s-%d.png'%(engine,width)))
+          v.keyboard.press('Escape');v.wait_for_timeout(400);assert abs(scale()-1)<.01,scale();expect(viewer).to_be_visible()
+          box=viewer.locator('.album-zoom-frame').bounding_box();cx,cy=box['x']+box['width']/2,box['y']+box['height']/2
+          v.mouse.dblclick(cx,cy);v.wait_for_timeout(400);assert scale()>1.9,scale()
+          v.keyboard.press('0');v.wait_for_timeout(400);assert abs(scale()-1)<.01
+          # Dragging sideways moves to the next item; the strip of thumbnails jumps to any item.
+          v.wait_for_timeout(350)
+          v.mouse.move(cx+120,cy);v.mouse.down();v.mouse.move(cx,cy,steps=4);v.mouse.move(cx-140,cy,steps=4);v.mouse.up()
+          expect(viewer.locator('[data-position]')).to_have_text('3 of 3')
+          viewer.locator('[data-strip] button').first.click();expect(viewer.locator('[data-position]')).to_have_text('1 of 3')
+          expect(viewer.locator('[data-strip] button').first).to_have_attribute('aria-current','true')
           v.keyboard.press('Escape');expect(viewer).to_have_count(0)
           # A link to one item opens it directly, with the caption its uploader wrote.
           v.goto(base+'/#home');v.goto(base+'/#albums/'+album+'/'+exif_id)
           expect(v.locator('dialog.album-viewer[open] .album-viewer-caption-text')).to_have_text('Sunrise at the lake',timeout=15000)
           v.keyboard.press('Escape')
           assert v.evaluate('document.documentElement.scrollWidth<=innerWidth')
+          if width==390:
+            # On an iPhone, Save to Photos hands the original file to the share sheet (Save Image).
+            ph=page('Sam Lee',width,phone=True);ph.goto(base+'/#albums/'+album+'/'+exif_id)
+            pv=ph.locator('dialog.album-viewer[open]')
+            expect(pv.locator('.album-viewer-full')).to_have_attribute('src',re.compile('^blob:'),timeout=15000)
+            expect(pv.get_by_role('link',name='Save to Photos')).to_be_visible()
+            pv.get_by_role('button',name='Save to Photos').click()
+            ph.wait_for_function('window.shared.length===1')
+            assert ph.evaluate('window.shared[0]')==[{'name':'IMG_2041.jpg','type':'image/jpeg','size':len(camera)}],ph.evaluate('window.shared')
+            expect(pv.get_by_role('link',name='Download to Files')).to_be_visible()
+            ph.screenshot(path=OUT/('save-photos-%s.png'%engine))
+            ph.keyboard.press('Escape');expect(pv).to_have_count(0)
+            # Several at once: the first tap fetches them, the second opens one share sheet.
+            ph.get_by_role('button',name='Select').click()
+            for button in ph.locator('.album-tile button').all()[:2]:button.click()
+            bar=ph.locator('[data-selection]');bar.get_by_role('button',name='Save to Photos').click()
+            expect(bar.get_by_role('button',name='Tap to save 2 to Photos')).to_be_visible(timeout=15000)
+            ph.screenshot(path=OUT/('save-selected-%s.png'%engine))
+            bar.get_by_role('button',name='Tap to save 2 to Photos').click()
+            ph.wait_for_function('window.shared.length===2')
+            assert len(ph.evaluate('window.shared[1]'))==2
+            expect(bar.get_by_role('button',name='Save to Photos')).to_be_visible()
+            ph.context.close()
           # Someone who was not added cannot open it.
           o=page('Outside Person',width);o.goto(base+'/#albums/'+album)
           expect(o.get_by_text('This album is unavailable')).to_be_visible(timeout=15000)
@@ -131,6 +193,9 @@ def run(engine):
           d2.get_by_role('button',name='Remove',exact=True).click();d2.locator('dialog[open]').last.get_by_role('button',name='Remove').click()
           expect(d2.locator('.album-tile')).to_have_count(2,timeout=15000)
           # The owner's list shows the album with its cover.
+          expect(g.get_by_role('button',name='Add photos and videos')).to_be_visible()
+          g.get_by_role('link',name='Back to Shared albums').click()
+          expect(g.get_by_role('button',name='Add photos and videos')).to_have_count(0)
           g.goto(base+'/#albums');card=g.locator('.album-card').filter(has_text=title)
           expect(card).to_contain_text('2 items');expect(card.locator('img')).to_be_visible()
           g.screenshot(path=OUT/('list-%s-%d.png'%(engine,width)))
@@ -141,7 +206,7 @@ def run(engine):
             if route.request.method=='POST' and route.request.url.split('?')[0].endswith('/items'):held.append(route)
             else:route.continue_()
           d2.route('**/api/albums/**',hold)
-          with d2.expect_file_chooser() as chooser: d2.get_by_text('Add photos and videos').click()
+          with d2.expect_file_chooser() as chooser: d2.get_by_role('button',name='Add photos and videos').click()
           chooser.value.set_files([{'name':'trail.png','mimeType':'image/png','buffer':png(320,240,(90,160,90))}])
           for _ in range(100):
             if held:break
