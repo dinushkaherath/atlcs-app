@@ -1,4 +1,5 @@
 import {RequestError} from './common.js';
+import {isDriveKey,isRefKey,deleteDriveFile} from './library-drive.js';
 import {json} from './http.js';
 import {atLeast,requireRole} from './library-access.js';
 
@@ -40,7 +41,8 @@ export async function purge(env,ids){
   // A stored file can belong to several items (identical uploads); keep it while any remains.
   for(const key of new Set([...keys.map(row=>row.object_key),...versions.map(row=>row.object_key)].filter(Boolean))){
     const still=await db.prepare('SELECT 1 FROM staff_library WHERE object_key=? UNION ALL SELECT 1 FROM library_versions WHERE object_key=? LIMIT 1').bind(key,key).first();
-    if(!still)await env.MEDIA_BUCKET.delete(key).catch(()=>{});
+    // Files that stay in someone's Drive are not ACS's to delete.
+    if(!still&&!isRefKey(key))await (isDriveKey(key)?deleteDriveFile(env,key):env.MEDIA_BUCKET.delete(key).catch(()=>{}));
   }
   for(const row of keys)if(row.thumbnail)await env.MEDIA_BUCKET.delete(thumbKey(row.id)).catch(()=>{});
   return removed.size;
@@ -120,8 +122,9 @@ export async function organize(env,identity,body,roles,ids){
         .bind(user,action,note?JSON.stringify({note}):null,now,now,id))]);
     return json({ok:true});
   }
+  // Anyone who can move an item to trash can delete it forever; items on hold stay.
   if(action==='delete'){
-    need('owner');
+    need('editor');
     if(await held(db,ids))throw new RequestError('Something here is on hold, so it cannot be deleted.',403);
     return json({deleted:await purge(env,ids)});
   }

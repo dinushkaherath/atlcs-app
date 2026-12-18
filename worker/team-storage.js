@@ -88,14 +88,17 @@ export async function teamStorage(env,withFiles=false,ctx){
     coalesce(sum(bytes) FILTER(WHERE kind IS NOT NULL),0) AS native,
     coalesce(sum(bytes) FILTER(WHERE kind IS NOT NULL AND object_key IS NOT NULL),0) AS external,
     (SELECT coalesce(sum(packed_bytes),0) FROM library_versions WHERE object_key IS NOT NULL) AS versions
-    FROM (SELECT kind,coalesce(packed_bytes,bytes) AS bytes,object_key FROM staff_library WHERE bytes IS NOT NULL GROUP BY coalesce(object_key,id))`).all();
-  const [snapshot,{results,meta}]=await Promise.all([refreshStorage(env,Date.now(),ctx),totals]);
+    FROM (SELECT kind,coalesce(packed_bytes,bytes) AS bytes,object_key FROM staff_library WHERE bytes IS NOT NULL AND coalesce(object_key,'') NOT LIKE 'gdrive%'
+      GROUP BY coalesce(object_key,id))`).all();
+  // Large files kept in Google Drive do not use ACS storage; they are reported on their own.
+  const drive=env.DB.prepare(`SELECT coalesce(sum(bytes),0) AS bytes FROM (SELECT max(bytes) AS bytes FROM staff_library WHERE object_key LIKE 'gdrive:%' GROUP BY object_key)`).first();
+  const [snapshot,{results,meta},driveRow]=await Promise.all([refreshStorage(env,Date.now(),ctx),totals,drive]);
   const database=meta?.size_after;
   if(!Number.isSafeInteger(database))throw new Error('Database size unavailable');
   const uploads=results[0].total,songbase=snapshot.songbase_bytes,media=snapshot.media_bytes;
   const versions=results[0].versions;
   const used=uploads+versions+results[0].external+media+songbase+database;
-  const storage={versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
+  const storage={drive:driveRow?.bytes??0,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
   if(withFiles){
     storage.files=await publishedFiles(env.DB,JSON.parse(snapshot.recording_sizes));
     storage.hear=storage.files.reduce((sum,row)=>sum+row.bytes,0);

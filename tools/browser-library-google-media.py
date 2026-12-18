@@ -22,20 +22,28 @@ def google(route):
     big={VIDEO:'Worship night.mov',PHOTO:'Group photo.HEIC',ALONE:'Baptisms 2026.mp4'}
     if link in big:return route.fulfill(headers={'x-google-link':'1','content-type':'application/json'},body=json.dumps({'link':link,'name':big[link],'size':900000000}))
     route.fulfill(headers={'x-file-name':'Schedule.txt','content-type':'application/octet-stream'},body=b'Friday 7 pm')
+# The Worker copies files from Google itself; stub its answers too. Schedule.txt answers 413, so the browser downloads and uploads it.
+def copy(route):
+    body=route.request.post_data_json if route.request.method=='POST' and (route.request.post_data or '').startswith('{"google"') else None
+    if not body:return route.continue_()
+    big={VIDEO:'Worship night.mov',PHOTO:'Group photo.HEIC',ALONE:'Baptisms 2026.mp4'}
+    if body['google'] in big:return route.fulfill(json={'google_link':{'link':body['google'],'name':big[body['google']],'size':900000000}})
+    route.fulfill(status=413,json={'error':'Too large to copy in one piece.'})
 def f(page,base,ids,out):
     for width in (1200,390):
-        g=page(width,t=0 if width==1200 else 1);g.route('**/api/staff/library?google=*',google)
+        g=page(width,t=0 if width==1200 else 1);g.route('**/api/staff/library?google=*',google);g.route('**/api/staff/library',copy)
         g.goto(base+'/#team/coord/library/'+ids['Campus outreach']);row=lambda t:g.locator('.library-item').filter(has_text=t)
         status=g.locator('.library-main [role=status]').first
         def start(link):
             g.get_by_role('button',name='New',exact=True).click();g.get_by_role('menuitem',name='Import from Google Drive link').click()
-            form=g.locator('dialog[open]');expect(form).to_contain_text('over 25 MB are added as links')
+            form=g.locator('dialog[open]');expect(form).to_contain_text('over 25 MB stay in Google Drive')
             form.get_by_label('Google Drive, Docs, Sheets or Slides link').fill(link);form.get_by_role('button',name='Continue',exact=True).click()
         if width==1200:
             start(ALONE);expect(status).to_contain_text('Imported 1 link.',timeout=30000)
             expect(status).to_contain_text('stay in Google Drive');expect(row('Baptisms 2026.mp4')).to_be_visible()
         start(FOLDER);choice=g.get_by_role('dialog',name='Import “Retreat media”');choice.get_by_role('button',name='Import',exact=True).click()
-        expect(status).to_contain_text('Imported 1 file, 2 links and 1 folder.' if width==1200 else 'Imported 1 file and 2 links.',timeout=30000)
+        # At 390 the folder is imported again, and what the first import made is skipped.
+        expect(status).to_contain_text('Imported 1 file, 2 links and 1 folder.' if width==1200 else 'Imported 0 files. 3 files already here were skipped.',timeout=30000)
         g.screenshot(path=out/('google-media-%d.png'%width))
         row('Retreat media').first.get_by_role('link').click()
         for name in ('Worship night.mov','Group photo.HEIC','Schedule.txt'):expect(row(name).first).to_be_visible()

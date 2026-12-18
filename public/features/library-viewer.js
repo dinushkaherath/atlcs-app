@@ -46,10 +46,18 @@ export function bindViewer(list,host,signal){
       if(row.kind||Object.hasOwn(types,ext)){
         const media=document.createElement(row.kind??types[ext].split('/')[0]);
         media.controls=media.playsInline=true;
-        media.onerror=()=>{body.textContent='This browser cannot play the file. Download it to open it elsewhere.';};
-        if(row.url){
+        media.onerror=()=>{
+          // A file that stays in Google Drive may be over Google's limit for public downloads; open it there instead.
+          if(row.drive_ref){
+            body.innerHTML=`Google Drive is not letting ACS play this right now. <a href="https://drive.google.com/file/d/${encodeURIComponent(row.drive_ref)}/view" target="_blank" rel="noopener noreferrer">Open it in Google Drive</a>.`;
+            return;
+          }
+          body.textContent='This browser cannot play the file. Download it to open it elsewhere.';
+        };
+        // Large recordings stream from their address rather than downloading whole first.
+        if(row.url||row.bytes>20_000_000){
           media.preload='metadata';
-          media.src=row.url;
+          media.src=row.url??link.href;
           body.replaceChildren(media);
           return;
         }

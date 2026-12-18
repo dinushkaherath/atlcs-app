@@ -61,12 +61,12 @@ export function parseFolder(html){
 }
 
 // Follows Google's redirects by hand so a request never leaves Google's hosts.
-async function fetchGoogle(href,fetcher,accept){
+export async function fetchGoogle(href,fetcher,accept,extra={}){
   let url=new URL(href);
   for(let hops=0;hops<6;hops++){
     if(url.protocol!=='https:'||url.username||url.password||url.port||!hosts.test(url.hostname))throw new RequestError(notShared,403);
     let response;
-    try{response=await fetcher(url.href,{redirect:'manual',headers:{accept},signal:AbortSignal.timeout(60000)});}
+    try{response=await fetcher(url.href,{redirect:'manual',headers:{accept,...extra},signal:AbortSignal.timeout(60000)});}
     catch{throw new RequestError('Google Drive could not be reached. Try again.',502);}
     const next=response.status>=300&&response.status<400&&response.headers.get('location');
     if(next){response.body?.cancel();url=new URL(next,url);continue;}
@@ -101,7 +101,7 @@ async function download(link,fetcher){
   // A large photo or video is linked rather than copied, so it opens from Google Drive.
   if(!format&&length>maxGoogleMedia&&(/^(image|video)\//.test(type)||media.test(name))){
     response.body?.cancel();
-    return new Response(JSON.stringify({link:linkFor(link),name,size:length}),{headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Google-Link':'1'}});
+    return new Response(JSON.stringify({link:linkFor(link),name,size:length,type}),{headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Google-Link':'1'}});
   }
   if(length>maxGoogleFile){response.body?.cancel();throw new RequestError('Files from Google must be at most 200 MB here. Download it and upload it instead.',413);}
   let size=0;
@@ -131,4 +131,29 @@ export async function googleImport(request,identity,fetcher=fetch){
     return json({type:'folder',name:clean(folder.name)||'Google Drive folder',link:linkFor(link),items:folder.items.map(item=>({...item,name:clean(item.name)}))});
   }
   return json({type:link.type,link:linkFor(link)});
+}
+
+// Copies a Google file for the Library to store, so it does not pass through the browser.
+// Returns a File, or {link,name} for a large photo or video that stays in Google Drive.
+// Files over `maxBytes` are refused with 413 so the browser uploads them in parts instead.
+export async function googleCopy(value,maxBytes,fetcher=fetch){
+  const link=googleLink(value);
+  if(!link||link.type==='folder')throw new RequestError('Paste a link to a Google Drive file, or to a Google Doc, Sheet or Slides presentation.');
+  const response=await download(link,fetcher);
+  if(response.headers.get('x-google-link'))return response.json();
+  const name=decodeURIComponent(response.headers.get('x-file-name')||'')||'Google file';
+  const tooLarge=()=>new RequestError('Too large to copy in one piece.',413);
+  if(Number(response.headers.get('content-length'))>maxBytes){response.body?.cancel();throw tooLarge();}
+  const parts=[];let size=0;
+  const reader=response.body.getReader();
+  for(;;){
+    let step;
+    try{step=await reader.read();}catch{throw new RequestError('Google Drive could not provide it. Try again.',502);}
+    if(step.done)break;
+    size+=step.value.byteLength;
+    if(size>maxBytes){reader.cancel();throw tooLarge();}
+    parts.push(step.value);
+  }
+  if(!size)throw new RequestError('the file is empty in Google Drive');
+  return new File(parts,name);
 }

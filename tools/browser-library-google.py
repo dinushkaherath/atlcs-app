@@ -39,6 +39,11 @@ def f(page,base,ids,out):
             for name in ('gdown','spam.txt','spam4.txt'):expect(row(name).first).to_be_visible()
             expect(g.locator('.library-item')).to_have_count(7);expect(row('files_100')).to_have_count(0)
         g.goto(base+'/#staff/coor/library/'+ids['Campus outreach'])
+        if width==390:
+            # Importing the same folder again finishes an earlier import: what is already there is skipped.
+            start(link);choice=g.get_by_role('dialog',name='Import “'+top+'”')
+            choice.get_by_label(depth,exact=False).check();choice.get_by_role('button',name='Import',exact=True).click()
+            expect(status).to_contain_text('Imported 0 files. 7 files already here were skipped.',timeout=90000)
         if width==1200:
             start(DOC);expect(status).to_contain_text('Imported 1 file.',timeout=60000)
             expect(row('gdown')).to_have_count(1)

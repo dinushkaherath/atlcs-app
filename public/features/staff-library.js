@@ -128,7 +128,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       editable&&!trash&&count===1?button('rename','Rename','edit'):'',
       !trash&&!guest?button(items.every(row=>row.starred)?'unstar':'star',items.every(row=>row.starred)?'Remove star':'Star','star'):'',
       editable?button(trash?'restore':'trash',trash?'Restore':'Trash',trash?'undo':'trash'):'',
-      trash&&items.every(row=>row.role==='owner'&&!row.held_at)?button('delete','Delete forever','trash'):'',
+      trash&&editable&&items.every(row=>!row.held_at)?button('delete','Delete forever','trash'):'',
       iconButton('x','Clear selection',{attributes:'data-action="clear"'})
     ].join(''):'';
     for(const box of list.querySelectorAll('input'))box.checked=selected.has(box.value);
@@ -176,7 +176,50 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       <details ${open?'open':''}><summary>${size(used)} of 100 GB used</summary>
       <p>${used>limit?size(used-limit)+' over budget':remaining(available)+' available'}. Team Library uses ${size(uploads+storage.hear+storage.native)} including media recordings.</p>
       <dl>${breakdown.map(([label,bytes])=>`<div class="staff-row staff-between"><dt>${label}</dt><dd>${size(bytes)}</dd></div>`).join('')}</dl>
+      ${driveNote()}
       <small>${local?'Local preview · sample data only':'Cloudflare R2 + D1'} · Inventory ${esc(fullTime(scannedAt))}. ACS files use ${size(storage.native)} total. Media recordings use the original files. Trash still counts.</small></details>`;
+    meter.onclick=event=>{
+      if(event.target.closest('[data-drive-disconnect]'))disconnectDrive().catch(report);
+      if(event.target.closest('[data-drive-move]'))moveToDrive(event.target.closest('[data-drive-move]')).catch(report);
+    };
+  }
+  // Large files can be kept in Google Drive; administrators connect the account.
+  function driveNote(){
+    const drive=data.drive,admin=drive&&'email' in drive;
+    if(!drive||!drive.connected&&!admin)return '';
+    const text=drive.connected
+      ?`Files over ${size(data.maxFile)} go to Google Drive${drive.email?' ('+esc(drive.email)+')':''} and do not count here: ${size(data.storage?.drive??0)} so far.`
+      :`Connect Google Drive to keep files over ${size(data.maxFile)} there instead of here.`;
+    const move=admin&&drive.connected&&drive.movable?`<p>${drive.movable===1?'1 file':drive.movable+' files'} over ${size(data.maxFile)} (${size(drive.movable_bytes)}) are still stored here.</p>`:'';
+    return `<p class="library-drive">${icon('upload')} ${text}</p>${move}${admin?`<div class="staff-row">${drive.connected
+      ?(move?`<button type="button" class="button outline" data-drive-move>Move ${drive.movable===1?'it':'them'} to Google Drive</button>`:'')
+        +'<button type="button" class="button outline danger" data-drive-disconnect>Disconnect Google Drive</button>'
+      :'<a class="button outline" href="/api/staff/library?drive=connect">Connect Google Drive</a>'}</div>`:''}`;
+  }
+  // Moves large files already in ACS storage into Drive, one part at a time; they keep their place, name and sharing.
+  async function moveToDrive(button){
+    const total=data.drive.movable;
+    if(!await confirmAction(`Move ${total===1?'1 file':total+' files'} (${size(data.drive.movable_bytes)}) from ACS storage to Google Drive? They stay where they are in the Library, with the same names and sharing.`,{label:'Move'}))return;
+    button.setAttribute('aria-disabled','true');
+    let step=null,moved=0;
+    try{
+      for(;;){
+        step=await api(path+'?drive=move',jsonRequest('POST',step?{id:step.id,session:step.session,sig:step.sig,offset:step.offset}:{}));
+        if(step.none)break;
+        status.textContent=`Moving ${step.name} to Google Drive: ${Math.floor(step.offset/step.size*100)}% (${moved+1} of ${total})`;
+        if(step.done){moved++;step=null;}
+      }
+      status.textContent=`Moved ${moved===1?'1 file':moved+' files'} to Google Drive.`;
+    }finally{
+      button.removeAttribute('aria-disabled');
+      inventory=true;stale=true;schedule();
+    }
+  }
+  async function disconnectDrive(){
+    if(!await confirmAction('Disconnect Google Drive? New large files will use ACS storage again. Files already in Drive open only after the same Google account is connected again.',{label:'Disconnect',danger:true}))return;
+    await api(path+'?drive=disconnect',jsonRequest('POST',{}));
+    data={...data,drive:{...data.drive,connected:false}};
+    drawStorage();
   }
   function drawPlace(crumbs,query){
     const crumb=(id,name)=>`<a href="${href(id)}" data-target="${id||''}">${esc(name)}</a>`;
@@ -188,7 +231,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     nav.hidden=!trail.length;
     const heading=query&&!view?'Search results':view?views[view][0]:!crumbs?'Folder unavailable':current?.name||rootName;
     find('.library-title').innerHTML=`${current&&!query?typeIcon('folder'):''}<h2>${esc(heading)}</h2>${current&&!query?iconButton('ellipsis','Folder actions',{attributes:'data-folder-menu aria-haspopup="menu" aria-expanded="false"'}):''}
-      ${hear?'<small class="muted">Published recordings and outlines · Read only</small>':trash?'<small class="muted">Restore an item to use it again</small>':
+      ${hear?'<small class="muted">Published recordings and outlines · Read only</small>':trash?'<small class="muted">Restore an item to use it again, or delete it forever</small>'+(data.items.some(row=>row.trashed_at&&row.editable&&!row.held_at)?'<button type="button" class="button outline danger" data-empty-trash>'+icon('trash')+'<span>Empty trash</span></button>':''):
         sharedView||sharedMode&&!current?'<small class="muted">Items people have shared with you by name or link</small>':current&&!current.editable?'<small class="muted">'+(current.role==='commenter'?'You can comment':'View only')+'</small>':''}`;
   }
   function emptyState(crumbs,query){
@@ -270,7 +313,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
         <span class="library-live"></span>
         <span class="library-when" title="${verb} ${fullTime(itemTime(row))}${who?' by '+esc(who):''}">${when}${who?' <small>'+esc(who)+'</small>':''}</span>
         <span class="library-size" title="${folder?items+' · ':''}${size(bytes(row))}">${amount}</span>
-        ${trash?(row.editable?'<button type="button" class="button outline" data-restore>Restore</button>':'')+(row.role==='owner'&&!row.held_at?iconButton('trash','Delete “'+row.name+'” forever',{attributes:'data-forever class="danger"'}):''):iconButton('ellipsis','Actions for '+row.name,{attributes:'data-more aria-haspopup="menu" aria-expanded="false"'})}</li>`;
+        ${trash?(row.editable?'<button type="button" class="button outline" data-restore>Restore</button>':'')+(row.editable&&!row.held_at?iconButton('trash','Delete “'+row.name+'” forever',{attributes:'data-forever class="danger"'}):''):iconButton('ellipsis','Actions for '+row.name,{attributes:'data-more aria-haspopup="menu" aria-expanded="false"'})}</li>`;
     }).join('')||`<li class="library-empty">${emptyState(crumbs,query)}</li>`;
     find('[data-create]').hidden=!canAdd();
     actions();paintEditing();
@@ -453,9 +496,9 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       {label:'From a template…',note:'Agendas, budgets, sign-up forms and the Templates folder',icon:icon('copy'),run:()=>templatesDialog(dialogs,{items:data.items,parent,freeName,namesIn,report,
         created:async result=>{await run(async()=>'Created from a template.');const row=byId?.get(result.id);if(row&&active())void openFile(row);}})},
       {label:'Folder',icon:typeIcon('folder'),run:()=>nameDialog()},
-      {label:'Upload files',note:data.storage?.available?'Up to '+size(data.maxLarge??data.maxFile)+' each':data.storage===undefined?'Checking storage…':'Paused until storage is verified',icon:icon('share'),run:()=>{if(!busy&&data.storage?.available)picker.click();}},
-      {label:'Upload folder',note:'Keeps the folders inside it',icon:typeIcon('folder'),run:()=>{if(!busy&&data.storage?.available)folderPicker.click();}},
-      {label:'Import and convert',note:'Word, Excel, PowerPoint, CSV, or a ZIP such as a Google Drive export',icon:icon('upload'),run:()=>{if(!busy&&data.storage?.available)importer.click();}},
+      {label:'Upload files',note:data.drive?.connected?'Up to '+size(data.drive.max)+' each; over '+size(data.maxFile)+' go to Google Drive':data.storage?.available?'Up to '+size(data.maxLarge??data.maxFile)+' each':data.storage===undefined?'Checking storage…':'Paused until storage is verified',icon:icon('share'),run:()=>{if(!busy&&(data.storage?.available||data.drive?.connected))picker.click();}},
+      {label:'Upload folder',note:'Keeps the folders inside it',icon:typeIcon('folder'),run:()=>{if(!busy&&(data.storage?.available||data.drive?.connected))folderPicker.click();}},
+      {label:'Import and convert',note:'Word, Excel, PowerPoint, CSV, or a ZIP such as a Google Drive export',icon:icon('upload'),run:()=>{if(!busy&&(data.storage?.available||data.drive?.connected))importer.click();}},
       {label:'Import from Google Drive link',note:'A file or folder shared as “Anyone with the link”',icon:icon('link'),run:()=>{if(busy)status.textContent='Wait for the current operation to finish.';else googleDialog();}}
     ],panel);
   }
@@ -546,6 +589,19 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     if(active())await edit(action,ids);
     if(active()&&action==='trash'&&ids.includes(parent))location.hash=href(items[0].parent);
   }
+  // Deletes everything in trash the person can delete; items on hold stay.
+  async function emptyTrash(){
+    const ids=rows.filter(row=>row.trashed_at&&row.editable&&!row.held_at).map(row=>row.id);
+    if(!ids.length)return;
+    const kept=rows.length-ids.length;
+    if(!await confirmAction(`Delete ${ids.length===1?'1 item':ids.length+' items'} in trash forever, with everything inside them? This cannot be undone.${kept?' '+(kept===1?'1 item stays':kept+' items stay')+' because it is on hold or you cannot edit it.':''}`,{label:'Empty trash',danger:true}))return;
+    return run(async()=>{
+      let deleted=0;
+      for(let at=0;at<ids.length;at+=500)deleted+=(await deleteForever(ids.slice(at,at+500))).deleted;
+      selected.clear();
+      return deleted===1?'Deleted forever.':deleted+' items deleted forever.';
+    });
+  }
   // Uploads and imports keep going when the person leaves the Library; leaving asks whether to continue or cancel them.
   // The open Library, wherever it is, refreshes when one ends.
   function background(label,work){
@@ -564,7 +620,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
         progress(label);
         try{
           const {uploadFile}=await import('./library-upload.js');
-          const result=await uploadFile(file,{parent:destination,signal,maxFile,maxLarge,progress:percent=>progress(label,percent)});
+          const result=await uploadFile(file,{parent:destination,signal,maxFile,maxLarge,drive:data.drive,progress:percent=>progress(label,percent)});
           uploaded.push({id:result.id,revision:0,name:file.name});
           if(/^image\//.test(file.type)&&file.size<=20_000_000)void makeThumbnail(result.id,file);
         }catch(error){if(!signal.aborted)failed.push(file.name+' — '+error.message);}
@@ -576,6 +632,13 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     });
   }
   follow('library',status,route=>/^(team\/coord\/library|files)(\/|$)/.test(route));
+  // Coming back from connecting Google Drive.
+  const driveResult=new URLSearchParams(location.search).get('drive');
+  if(driveResult){
+    status.textContent={connected:'Google Drive is connected. Files over '+size(data.maxFile)+' now go there.',cancelled:'Google Drive was not connected.',
+      expired:'That took too long. Choose Connect Google Drive again.',refused:'Google did not allow ACS to add files to Drive. Choose Connect Google Drive and allow it.'}[driveResult]??'';
+    history.replaceState(history.state,'',location.pathname+location.hash);
+  }
   window.addEventListener('acs-library-uploaded',async()=>{
     if(!active())return;
     try{data={...data,...await api(path+'?items=1',listen)};if(active())draw();}catch{}
@@ -601,6 +664,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     banner.querySelector('[data-discard]').onclick=async()=>{banner.remove();await clearInbox();};
   });
   find('.library-title').onclick=event=>{
+    if(event.target.closest('[data-empty-trash]'))return emptyTrash().catch(report);
     const button=event.target.closest('[data-folder-menu]');
     if(button)itemMenu(byId.get(parent),button);
   };
@@ -624,16 +688,17 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const destination=parent;
     formDialog(dialogs,'Import from Google Drive',`<label class="field">Google Drive, Docs, Sheets or Slides link<input name="link" inputmode="url" required maxlength="4096" placeholder="https://drive.google.com/…" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus></label>
       <label class="staff-check"><input type="checkbox" name="convert" checked> Convert Google Docs, Sheets, Slides and Office files into Library files</label>
-      <small class="muted">The file or folder must be shared in Google Drive as “Anyone with the link”. Photos and videos over 25 MB are added as links that open them in Google Drive. Google Forms cannot be imported. Imported into ${esc(place(destination).join(' › '))}.</small>`,
+      <label class="staff-check"><input type="checkbox" name="skip" checked> Skip files already here, to finish an earlier import</label>
+      <small class="muted">The file or folder must be shared in Google Drive as “Anyone with the link”. Photos and videos over 25 MB stay in Google Drive and open from there in the Library. Google Forms cannot be imported. Imported into ${esc(place(destination).join(' › '))}.</small>`,
       async form=>{
         const {describeGoogle}=await import('./library-import.js');
         const found=await describeGoogle(form.get('link'),listen.signal);
-        const convert=form.get('convert')==='on';
-        if(found.type!=='folder'){setTimeout(()=>importGoogle(found,{convert,destination}).catch(report));return;}
-        setTimeout(()=>folderChoice(found,convert,destination));
+        const convert=form.get('convert')==='on',skipExisting=form.get('skip')==='on';
+        if(found.type!=='folder'){setTimeout(()=>importGoogle(found,{convert,destination,skipExisting}).catch(report));return;}
+        setTimeout(()=>folderChoice(found,convert,destination,skipExisting));
       },{label:'Continue'});
   }
-  function folderChoice(found,convert,destination){
+  function folderChoice(found,convert,destination,skipExisting){
     const folders=found.items.filter(item=>item.type==='folder').length,files=found.items.length-folders;
     const count=(n,word)=>n+' '+word+(n===1?'':'s');
     formDialog(dialogs,'Import “'+found.name+'”',`<p>This folder holds ${count(files,'file')} and ${count(folders,'folder')}.</p>
@@ -641,15 +706,15 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
         <label class="staff-check"><input type="radio" name="depth" value="all" ${folders?'checked':''}> Everything, including all subfolders and their contents</label>
         <label class="staff-check"><input type="radio" name="depth" value="top" ${folders?'':'checked'}> Only the files directly in this folder</label></div></fieldset>
       <small class="muted">A folder named “${esc(found.name)}” is made in ${esc(place(destination).join(' › '))}.</small>`,
-      async form=>{const recursive=form.get('depth')==='all';setTimeout(()=>importGoogle(found,{convert,destination,recursive}).catch(report));},{label:'Import'});
+      async form=>{const recursive=form.get('depth')==='all';setTimeout(()=>importGoogle(found,{convert,destination,recursive,skipExisting}).catch(report));},{label:'Import'});
   }
-  async function importGoogle(found,{convert,destination,recursive=false}){
+  async function importGoogle(found,{convert,destination,recursive=false,skipExisting=false}){
     await background('Importing from Google Drive',async({signal,progress})=>{
       const {googleFiles}=await import('./library-import.js');
       const picked=await googleFiles(found,{recursive,signal,progress});
       if(!picked.files.length)return 'Nothing to import.'+(picked.skipped.length?' Not imported: '+picked.skipped.join(' · '):'');
       if(picked.files.length>5000)return 'Choose up to 5,000 files at a time.';
-      return importAll(picked.files,convert,destination,picked.skipped,{signal,progress});
+      return importAll(picked.files,convert,destination,picked.skipped,{signal,progress,skipExisting,parallel:6});
     });
   }
   // Imports files, folders and ZIP archives. With `convert`, Office and CSV files become Library files.
@@ -659,15 +724,16 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     await background(convert?'Importing '+(files.length===1?files[0].name:files.length+' files'):'Uploading '+(files.length===1?files[0].name:files.length+' files'),
       ({signal,progress})=>importAll(files,convert,destination,skipped,{signal,progress}));
   }
-  async function importAll(files,convert,destination,skipped,{signal,progress}){
+  async function importAll(files,convert,destination,skipped,{signal,progress,skipExisting=false,parallel=1}){
     const {importFiles}=await import('./library-import.js');
-    const result=await importFiles(files,{parent:destination,convert,maxFile:data.maxFile,maxLarge:data.maxLarge,names:usedNames,signal,
+    const result=await importFiles(files,{parent:destination,convert,maxFile:data.maxFile,maxLarge:data.maxLarge,drive:data.drive,names:usedNames,signal,skipExisting,parallel,
       progress:message=>progress(message)});
     // What was made before a cancel stays, and can be undone.
     if(result.created.length)rememberFiles(me.user,(convert?'Imported · ':'Uploaded · ')+(result.created.length===1?result.created[0].name:result.created.length+(result.links?' items':' files')),result.created,{action:'trash'},{action:'restore'},true);
     if(signal.aborted)throw signal.reason;
     const count=(n,word)=>n+' '+word+(n===1?'':'s'),copied=result.created.length-result.links;
     const parts=[(convert?'Imported ':'Uploaded ')+[copied||!result.links?count(copied,'file'):'',result.links?count(result.links,'link'):'',result.folders?count(result.folders,'folder'):''].filter(Boolean).join(', ').replace(/, ([^,]*)$/,' and $1')+'.'];
+    if(result.existing)parts.push(count(result.existing,'file')+' already here '+(result.existing===1?'was':'were')+' skipped.');
     if(result.links)parts.push('Photos and videos over 25 MB stay in Google Drive; their links open them there.');
     if(result.notes.length)parts.push('Changed to fit: '+result.notes.join(' · '));
     const failed=[...skipped,...result.failed];
@@ -958,7 +1024,15 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     }catch{/* Opening a file loads what it needs. */}
   },1500);
   listen.signal.addEventListener('abort',()=>{clearTimeout(idle);clearTimeout(hover);},{once:true});
-  let source,checking=false,queued=false,stale=false,delayed,inventory=false;
+  let source,checking=false,queued=false,stale=false,delayed,inventory=false,lastRun=0;
+  // During a burst of changes, such as a large import, the whole list loads at most every 3 seconds.
+  const notices=[];
+  function schedule(){
+    const now=Date.now();
+    while(notices.length&&now-notices[0]>3000)notices.shift();
+    clearTimeout(delayed);
+    delayed=setTimeout(update,notices.length>=3?Math.max(80,lastRun+3000-now):80);
+  }
   function invalidate(reason){
     if(!active()||document.hidden)return;
     dialogs.dispatchEvent(new CustomEvent('library-change',{detail:reason}));
@@ -966,9 +1040,9 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     ahead.clear();
     stale=true;
     if(reason!=='edit')inventory=true;
+    notices.push(Date.now());
     if(checking){queued=true;return;}
-    clearTimeout(delayed);
-    delayed=setTimeout(update,80);
+    schedule();
   }
   // Undo and Redo show their result here at once; the live check then brings the saved rows.
   window.addEventListener('acs-library-history',event=>{
@@ -986,7 +1060,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   window.addEventListener('acs-library-resync',()=>invalidate('sync'),listen);
   async function update(){
     if(!active()||document.hidden||!stale||checking||busy||pressed||sweep||dragIds||panel.querySelector('.library-menu')||dialogs.querySelector('dialog[open]'))return;
-    checking=true;queued=false;
+    checking=true;queued=false;lastRun=Date.now();
     const current=data,full=inventory;
     inventory=false;
     try{
@@ -1008,7 +1082,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       if(anchor===-1)anchor=null;
       actions();
     }catch{/* Retry after reconnect. */}
-    finally{checking=false;if(queued)void update();}
+    finally{checking=false;if(queued)schedule();}
   }
   function connect(){
     source?.close();

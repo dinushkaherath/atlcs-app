@@ -74,8 +74,16 @@ function bindCopyLinks(content,active){
   };
 }
 
+// A link to a page of this app, such as a Team Library folder, opens here; other links open in a new tab.
+function inApp(url){
+  try{const link=new URL(url);return link.origin===location.origin&&link.hash.length>1?link.hash:null;}catch{return null;}
+}
+function linkAttributes(url){
+  const hash=inApp(url);
+  return hash?`href="${esc(hash)}"`:`href="${esc(url)}" target="_blank" rel="noopener noreferrer"`;
+}
 function projectLink(url,title,glyph){
-  return `<div class="staff-row staff-coord-link"><a class="button outline" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon(glyph)}<span>${esc(title)}</span></a>${copyLinkButton(url,title)}</div>`;
+  return `<div class="staff-row staff-coord-link"><a class="button outline" ${linkAttributes(url)}>${icon(glyph)}<span>${esc(title)}</span></a>${copyLinkButton(url,title)}</div>`;
 }
 
 // ---------- Planning list ----------
@@ -132,7 +140,7 @@ async function renderPlanning(content,dialogs,{me,title,active,session,listen}){
         ${next&&!reasons.length?`<span>${esc(next.label)} ${esc(shortDate(next.date))}</span>`:''}${dates}${progress}
         ${names.length?`<span>${icon('users')}${esc(names.join(', '))}</span>`:''}
         ${shareProject(project)}
-        ${project.folder_url?`<a href="${esc(project.folder_url)}" target="_blank" rel="noopener noreferrer">${icon('folder')}Folder</a>`:''}
+        ${project.folder_url?`<a ${linkAttributes(project.folder_url)}>${icon('folder')}Folder</a>`:''}
       </div></li>`;
   }
   function campusStrip(today){
@@ -396,7 +404,7 @@ export function projectDialog(host,me,project,saved){
     <label class="field">Title<input name="title" required maxlength="160" value="${esc(value.title)}"></label>
     <div class="staff-coord-date-grid">${dateFields}</div>
     ${memberField(me,value.members)}
-    <label class="field">Drive folder link<input type="url" name="folder_url" maxlength="4096" placeholder="https://drive.google.com/…" value="${esc(value.folder_url??'')}"></label>
+    <label class="field">Folder link<input type="url" name="folder_url" maxlength="4096" placeholder="Team Library folder or Google Drive link" value="${esc(value.folder_url??'')}"></label>
     <label class="field">Other links · one per line as “Title | link”<textarea name="links" rows="3" placeholder="Checklist | https://docs.google.com/…">${esc(linkLines(value.links))}</textarea></label>
     <label><input type="checkbox" name="recurring" ${value.recurring?'checked':''}> Repeats every year (pre-selected when starting next year)</label>`,
   async(form,element)=>{
@@ -511,7 +519,7 @@ async function renderProject(content,dialogs,{me,title,active,documentField,list
         <dl class="staff-coord-dates">${milestones.map(([field,label])=>`<div><dt>${esc(label)}</dt><dd>${project[field]?esc(longDate(project[field])):'<span class="muted">—</span>'}</dd></div>`).join('')}</dl>
         ${clash.length?`<p class="staff-coord-clash">${icon('calendar')}Overlaps ${clash.map(row=>esc(`${row.campus} ${row.label} (${dateRange(row.start_date,row.end_date)})`)).join(', ')}</p>`:''}
         <p>${icon('users')} ${names.length?esc(names.join(', ')):'<span class="muted">No committee yet</span>'}</p>
-        <div class="staff-row">${project.folder_url?projectLink(project.folder_url,'Drive folder','folder'):''}
+        <div class="staff-row">${project.folder_url?projectLink(project.folder_url,inApp(project.folder_url)?'Open in Library':'Drive folder','folder'):''}
           ${project.links.map(link=>projectLink(link.url,link.title,'link')).join('')}
           ${!project.folder_url&&!project.links.length?button('Add folder or links','edit'):''}</div>
       </section>

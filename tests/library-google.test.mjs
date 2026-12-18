@@ -67,7 +67,7 @@ test('photos and videos over 25 MB come back as a link to Google Drive instead o
   const reply=(type,length,name)=>async()=>new Response(new ReadableStream({pull(){},cancel(){cancelled++;}}),{headers:{'content-type':type,'content-length':String(length),'content-disposition':'attachment; filename="'+name+'"'}});
   let response=await ask(link,reply('video/quicktime',900_000_000,'Retreat.MOV'));
   assert.equal(response.headers.get('x-google-link'),'1');
-  assert.deepEqual(await response.json(),{link:'https://drive.google.com/file/d/'+file+'/view?resourcekey=0-k',name:'Retreat.MOV',size:900_000_000});
+  assert.deepEqual(await response.json(),{link:'https://drive.google.com/file/d/'+file+'/view?resourcekey=0-k',name:'Retreat.MOV',size:900_000_000,type:'video/quicktime'});
   response=await ask(link,reply('application/octet-stream',30_000_000,'Group photo.HEIC'));
   assert.equal((await response.json()).name,'Group photo.HEIC');
   assert.equal(cancelled,2);

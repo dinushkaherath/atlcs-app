@@ -38,7 +38,11 @@ export function libraryFixture(){
   const MEDIA_BUCKET={
     list:async()=>({objects:[...objects].map(([key,value])=>({key,size:value.byteLength??value.size??0})),truncated:false}),
     put:async(key,body)=>{objects.set(key,body instanceof ArrayBuffer?body:body instanceof Uint8Array?body.buffer:await new Response(body).arrayBuffer());return {key};},
-    get:async key=>objects.has(key)?{body:new Response(objects.get(key)).body,size:objects.get(key).byteLength}:null,
+    get:async(key,options)=>{
+      if(!objects.has(key))return null;
+      const all=objects.get(key),range=options?.range,bytes=range?all.slice(range.offset,range.offset+range.length):all;
+      return {body:new Response(bytes).body,size:all.byteLength,arrayBuffer:async()=>bytes};
+    },
     head:async key=>objects.has(key)?{key,size:objects.get(key).byteLength}:null,
     delete:async key=>{for(const k of [key].flat())objects.delete(k);},
     createMultipartUpload:async key=>{const uploadId=randomUUID();uploads.set(uploadId,{key,parts:new Map()});return {key,uploadId};},

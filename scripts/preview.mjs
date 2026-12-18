@@ -130,6 +130,10 @@ const env={
     catch(error){db.exec('ROLLBACK');throw error;}
   }},
   ACS_YOUTUBE_API_KEY:process.env.ACS_YOUTUBE_API_KEY,
+  // A browser fixture can stand in for Google Drive (large Library files) with a local server.
+  ACS_DRIVE_TEST_GOOGLE:process.env.ACS_DRIVE_TEST_GOOGLE,
+  ACS_DRIVE_CLIENT_ID:process.env.ACS_DRIVE_CLIENT_ID,
+  ACS_DRIVE_CLIENT_SECRET:process.env.ACS_DRIVE_CLIENT_SECRET,
   ACS_SESSION_SECRET:process.env.ACS_SESSION_SECRET??keys.secret,
   ACS_MFA_ENCRYPTION_SECRET:process.env.ACS_MFA_ENCRYPTION_SECRET??createHash('sha256').update('acs-preview-mfa:'+keys.secret).digest('hex'),
   ACS_MANAGER_MFA_REQUIRED:process.env.ACS_MANAGER_MFA_REQUIRED,

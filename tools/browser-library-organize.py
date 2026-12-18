@@ -81,6 +81,14 @@ def run(engine):
         dialog().get_by_role('button',name='Delete forever').click()
         expect(row('Group photo.jpg')).to_have_count(0,timeout=10000)
         assert q("select count(*) from staff_library where name='Group photo.jpg'")[0]==0
+        # Empty trash deletes everything there at once.
+        g.goto(base+'/#team/coord/library');menu('Retreat flyer.pdf','Move to trash');dialog().get_by_role('button',name='Move to trash').click()
+        expect(row('Retreat flyer.pdf')).to_have_count(0,timeout=10000)
+        g.goto(base+'/#team/coord/library/trash');expect(row('Retreat flyer.pdf')).to_be_visible(timeout=20000)
+        g.get_by_role('button',name='Empty trash').click()
+        dialog().get_by_role('button',name='Empty trash').click()
+        expect(g.locator('.library-empty')).to_contain_text('Trash is empty',timeout=10000)
+        assert q("select count(*) from staff_library where trashed_at is not null")[0]==0
         # Library rules.
         g.get_by_role('button',name='Library rules').click()
         dialog().get_by_label('Delete trash after (days)').fill('30');dialog().get_by_label('Storage limit per person (GB)').fill('2')

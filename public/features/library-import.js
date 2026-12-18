@@ -56,55 +56,67 @@ async function uploadPictures(pictures,stem,{parent,signal,upload,notes}){
 
 // Imports files and ZIP archives into a folder, keeping the folders inside archives.
 // `convert` turns Office and CSV files into Library files; otherwise they are uploaded as they are.
-export async function importFiles(files,{parent,convert=true,signal,progress=()=>{},names=()=>[],maxFile,maxLarge}){
-  const report={created:[],folders:0,links:0,failed:[],notes:[]};
+// `parallel` files are imported at once. With `skipExisting`, a file whose name is already in a folder that
+// was there before this import is left alone, so importing the same folder again finishes an earlier import.
+export async function importFiles(files,{parent,convert=true,signal,progress=()=>{},names=()=>[],maxFile,maxLarge,drive=null,skipExisting=false,parallel=1}){
+  const report={created:[],folders:0,links:0,failed:[],notes:[],existing:0};
   const takenIn=new Map();
   const taken=(folder,kind)=>{
     const key=(folder??'')+'/'+(kind??'upload');
     if(!takenIn.has(key))takenIn.set(key,new Set(names(folder,kind).map(name=>name.toLowerCase())));
     return takenIn.get(key);
   };
-  async function upload(file,folder,stop){
-    const set=taken(folder,null);
+  // Holds a free name while its request is out, so files imported at the same time never pick the same one.
+  async function named(set,base,send){
     for(let attempt=0;;attempt++){
-      const name=freeName(file.name,set);
-      try{
-        const result=await uploadFile(file,{parent:folder,name,signal:stop,maxFile,maxLarge,progress:percent=>{if(file.size>maxFile)progress('Uploading '+name+' · '+percent+'%');}});
-        set.add(name.toLowerCase());
-        return {...result,name};
-      }catch(error){if(error.status!==409||attempt>4)throw error;set.add(name.toLowerCase());}
+      const name=freeName(base,set),lower=name.toLowerCase();
+      set.add(lower);
+      try{return {...await send(name),name};}
+      catch(error){if(error.status!==409||attempt>4){set.delete(lower);throw error;}}
     }
   }
-  async function create(entry,folder){
-    const set=taken(folder,entry.kind);
-    for(let attempt=0;;attempt++){
-      const name=freeName(entry.name.slice(0,170),set);
-      try{
-        const result=await api(path,{...jsonRequest('POST',{name,parent:folder,kind:entry.kind,...(entry.url?{url:entry.url}:{content:entry.content})}),signal});
-        set.add(name.toLowerCase());
-        return {...result,name};
-      }catch(error){if(error.status!==409||attempt>4)throw error;set.add(name.toLowerCase());}
-    }
-  }
-  const folders=new Map();
-  async function folderFor(dirs){
-    let current=parent;
+  const upload=(file,folder,stop)=>named(taken(folder,null),file.name,name=>uploadFile(file,{parent:folder,name,signal:stop,maxFile,maxLarge,drive,
+    progress:percent=>{if(file.size>maxFile)progress('Uploading '+name+' · '+percent+'%');}}));
+  const create=(entry,folder)=>named(taken(folder,entry.kind),entry.name.slice(0,170),name=>
+    api(path,{...jsonRequest('POST',{name,parent:folder,kind:entry.kind,...(entry.url?{url:entry.url}:{content:entry.content})}),signal}));
+  // Folders this import made, whose contents are all new.
+  const fresh=new Set(),folders=new Map();
+  function folderFor(dirs){
+    let at=Promise.resolve(parent);
     for(let i=0;i<dirs.length;i++){
       const key=dirs.slice(0,i+1).join('/');
       if(!folders.has(key)){
-        const set=taken(current,'folder'),name=dirs[i].slice(0,170);
-        // Reuse a folder of the same name that this import made or that is already there.
-        const existing=names(current,'folder',true).find(row=>row.name.toLowerCase()===name.toLowerCase());
-        let id=existing?.id;
-        if(!id){
+        const name=dirs[i].slice(0,170);
+        const made=at.then(async current=>{
+          // Reuse a folder of the same name that this import made or that is already there.
+          const existing=fresh.has(current)?null:names(current,'folder',true).find(row=>row.name.toLowerCase()===name.toLowerCase());
+          if(existing)return existing.id;
+          const set=taken(current,'folder');
           const result=await api(path,{...jsonRequest('POST',{name:freeName(name,set),parent:current}),signal});
-          set.add(name.toLowerCase());id=result.id;report.folders++;
-        }
-        folders.set(key,id);
+          set.add(name.toLowerCase());fresh.add(result.id);report.folders++;
+          return result.id;
+        });
+        made.catch(()=>folders.delete(key));
+        folders.set(key,made);
       }
-      current=folders.get(key);
+      at=folders.get(key);
     }
-    return current;
+    return at;
+  }
+  // What a folder held before this import touched it, and how often each name has come up in it since.
+  const before=new Map(),seen=new Map();
+  const kinds=[null,'document','spreadsheet','presentation','link'];
+  function already(folder,name,google){
+    if(!skipExisting||fresh.has(folder))return false;
+    if(!before.has(folder))before.set(folder,new Map(kinds.map(kind=>[kind,new Set(names(folder,kind).map(item=>item.toLowerCase()))])));
+    const kind=convert&&officeKind(name)?officeKind(name):null,base=(kind?baseName(name):name).slice(0,170);
+    const key=folder+'/'+kind+'/'+base.toLowerCase(),count=(seen.get(key)??0)+1;
+    seen.set(key,count);
+    // The second file with a name was imported as “name (2)”, and so on.
+    const dot=base.lastIndexOf('.'),[stem,ext]=!kind&&dot>0&&!/\s/.test(base.slice(dot))?[base.slice(0,dot),base.slice(dot)]:[base,''];
+    const expected=(count===1?base:stem+' ('+count+')'+ext).toLowerCase(),held=before.get(folder);
+    // Large Google photos and videos used to arrive as links, and now as files that may have gained an extension.
+    return held.get(kind).has(expected)||!kind&&google&&(held.get('link').has(expected)||!ext&&['.mov','.mp4','.webm','.jpg','.png','.heic'].some(add=>held.get(null).has(expected+add)));
   }
   async function one(name,read,folder,label){
     try{
@@ -122,8 +134,34 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
       }
     }catch(error){if(signal?.aborted)throw error;report.failed.push(label+' — '+error.message);}
   }
-  let done=0;
-  const total=files.length;
+  async function linkTo(url,name,folder,label){
+    try{
+      const result=await create({kind:'link',name,url},folder);
+      report.created.push({id:result.id,name:result.name,revision:0});report.links++;
+    }catch(error){if(signal?.aborted)throw error;report.failed.push(label+' — '+error.message);}
+  }
+  // Files from Google Drive. Files that stay as they are, the Worker copies straight from Google.
+  async function fromGoogle(file,name,folder,label){
+    if(file.link&&!(convert&&officeKind(name))){
+      try{
+        const result=await retry(()=>named(taken(folder,null),name,free=>api(path,{...jsonRequest('POST',{google:file.link,name:free,parent:folder}),signal})),signal);
+        if(!result.google_link){report.created.push({id:result.id,name:result.name,revision:0});return;}
+        // Older Workers answer a large photo or video with a link to make.
+        taken(folder,null).delete(result.name.toLowerCase());
+        return linkTo(result.google_link.link,name,folder,label);
+      }catch(error){
+        if(signal?.aborted)throw error;
+        // Too large for one request: download it here and upload it in parts.
+        if(error.status!==413){report.failed.push(label+' — '+error.message);return;}
+      }
+    }
+    let got;
+    try{got=await file.google();}catch(error){if(signal?.aborted)throw error;report.failed.push(label+' — '+error.message);return;}
+    if(got.url)return linkTo(got.url,name,folder,label);
+    return one(name,async()=>got.bytes,folder,label);
+  }
+  // Every file to import, with the folders it goes in.
+  const tasks=[];
   for(const file of files){
     if(signal?.aborted)break;
     if(file instanceof Blob&&/\.zip$/i.test(file.name)){
@@ -131,40 +169,55 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
       try{zip=await openZip(file);}catch(error){report.failed.push(file.name+' — '+error.message);continue;}
       const entries=zip.entries.filter(entry=>!entry.dir&&!skip(entry.name));
       const prefix=takeout(entries.map(entry=>entry.name));
-      for(const [i,entry] of entries.entries()){
-        if(signal?.aborted)break;
+      for(const entry of entries){
         const relative=entry.name.slice(prefix.length),parts=relative.split('/').filter(Boolean);
-        progress('Importing '+file.name+' · '+(i+1)+' of '+entries.length+' · '+parts.at(-1));
         // Entries are read into memory to upload, so very large ones inside an archive are left for a direct upload.
         if(entry.size>Math.min(maxLarge??maxFile,500_000_000)){report.failed.push(relative+' — too large to upload from inside an archive; extract it and upload it directly');continue;}
-        let folder;
-        try{folder=await folderFor(parts.slice(0,-1));}catch(error){report.failed.push(relative+' — '+error.message);continue;}
-        await one(parts.at(-1),()=>zip.read(entry),folder,relative);
+        tasks.push({name:parts.at(-1),dirs:parts.slice(0,-1),label:relative,run:folder=>one(parts.at(-1),()=>zip.read(entry),folder,relative)});
       }
     }else{
-      progress('Importing '+(++done)+' of '+total+' · '+file.name);
       // A folder picked with webkitdirectory keeps its folders too.
-      const parts=(file.relativePath||file.webkitRelativePath||file.name).split('/').filter(Boolean);
-      let folder=parent;
-      try{folder=await folderFor(parts.slice(0,-1));}catch(error){report.failed.push(file.name+' — '+error.message);continue;}
-      if(!file.google){await one(parts.at(-1),async()=>new Uint8Array(await file.arrayBuffer()),folder,parts.join('/'));continue;}
-      // Files from Google Drive download here, unless Google Drive keeps them and sends a link (large photos and videos).
-      let got;
-      try{got=await file.google();}catch(error){if(signal?.aborted)throw error;report.failed.push(parts.join('/')+' — '+error.message);continue;}
-      if(!got.url){await one(parts.at(-1),async()=>got.bytes,folder,parts.join('/'));continue;}
-      try{
-        const result=await create({kind:'link',name:parts.at(-1),url:got.url},folder);
-        report.created.push({id:result.id,name:result.name,revision:0});report.links++;
-      }catch(error){if(signal?.aborted)throw error;report.failed.push(parts.join('/')+' — '+error.message);}
+      const parts=(file.relativePath||file.webkitRelativePath||file.name).split('/').filter(Boolean),name=parts.at(-1),label=parts.join('/');
+      tasks.push({name,dirs:parts.slice(0,-1),label,google:Boolean(file.google),run:folder=>file.google
+        ?fromGoogle(file,name,folder,label)
+        :one(name,async()=>new Uint8Array(await file.arrayBuffer()),folder,label)});
     }
   }
+  let next=0,done=0;
+  const total=tasks.length;
+  const tell=name=>progress('Importing '+Math.min(total,done+1)+' of '+total+(report.existing?' · '+report.existing+' already there':'')+' · '+name);
+  async function lane(){
+    while(next<total&&!signal?.aborted){
+      const task=tasks[next++];
+      tell(task.name);
+      let folder;
+      try{folder=await folderFor(task.dirs);}
+      catch(error){if(signal?.aborted)return;report.failed.push(task.label+' — '+error.message);done++;continue;}
+      if(already(folder,task.name,task.google))report.existing++;
+      else try{await task.run(folder);}catch(error){if(signal?.aborted)return;throw error;}
+      done++;
+    }
+  }
+  await Promise.all(Array.from({length:Math.max(1,Math.min(parallel,total))},lane));
   return report;
+}
+
+// Google answers busy or briefly fails when many files are fetched; try again after a pause.
+async function retry(work,signal){
+  for(let attempt=0;;attempt++){
+    try{return await work();}
+    catch(error){
+      if(signal?.aborted||attempt>=3||![429,500,502,503,504].includes(error.status))throw error;
+      await new Promise(resolve=>setTimeout(resolve,2000*2**attempt));
+    }
+  }
 }
 
 // Google Drive links shared as "Anyone with the link". The Worker fetches from Google, since browsers cannot.
 const googleExt={document:'.docx',spreadsheet:'.xlsx',presentation:'.pptx',drawing:'.png'};
 const googleUrl=(link,download)=>'/api/'+path+'?google='+encodeURIComponent(link)+(download?'&download=1':'');
-async function googleBytes(link,signal){
+const googleBytes=(link,signal)=>retry(()=>googleBytesOnce(link,signal),signal);
+async function googleBytesOnce(link,signal){
   const response=await fetch(googleUrl(link,true),{cache:'no-store',signal});
   if(!response.ok){
     const body=await response.json().catch(()=>null);
@@ -207,7 +260,7 @@ export async function googleFiles(found,{recursive,signal,progress=()=>{}}){
       }
       if(item.type==='form'){skipped.push([...trail,item.name].join('/')+' — Google Forms cannot be copied out of Google');continue;}
       const ext=googleExt[item.type],name=ext&&!item.name.toLowerCase().endsWith(ext)?item.name+ext:item.name;
-      files.push({name,relativePath:[...trail,name].join('/'),size:0,google:()=>googleBytes(item.link,signal)});
+      files.push({name,relativePath:[...trail,name].join('/'),size:0,link:item.link,google:()=>googleBytes(item.link,signal)});
     }
   }
   progress('Reading '+found.name+'…');

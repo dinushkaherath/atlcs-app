@@ -10,9 +10,10 @@ import {notifyLibrary} from './library-notify.js';
 import {libraryComments,notifyFollowers} from './library-comments.js';
 import {indexItem,searchText} from './library-search.js';
 import {readUploadForm} from './media-files.js';
-import {libraryUpload,maxLarge} from './library-uploads.js';
+import {libraryUpload,maxLarge,maxDrive} from './library-uploads.js';
 import {saveFormSettings} from './library-forms.js';
-import {googleImport} from './library-google.js';
+import {googleImport,googleCopy,googleLink} from './library-google.js';
+import {driveSettings,driveConfigured,driveDownload,isDriveKey,isRefKey,refPrefix} from './library-drive.js';
 import {auditActions,canAudit,checkQuota,held,organize,organizeActions,policyInfo,recordView,savePolicy,thumbnail} from './library-organize.js';
 
 const maxFile=25_000_000;
@@ -63,6 +64,19 @@ async function save(db,statement,entry,...more){
     throw error;
   }
 }
+// Audio and video say what they are, so browsers (Safari especially) play them; everything else downloads as before.
+// Names from Google sometimes lack an extension; the Library tells videos and photos apart by it.
+const extensions={'video/quicktime':'.mov','video/mp4':'.mp4','video/webm':'.webm','image/jpeg':'.jpg','image/png':'.png','image/heic':'.heic'};
+function withExtension(name,type){
+  const extension=extensions[String(type??'').split(';')[0].trim().toLowerCase()];
+  return extension&&!/\.[a-z0-9]{2,5}$/i.test(name)?name+extension:name;
+}
+const mediaTypes={mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav',aac:'audio/aac',ogg:'audio/ogg',flac:'audio/flac'};
+const mediaHeaders=name=>{const headers=attachment(name),type=mediaTypes[name.split('.').pop().toLowerCase()];return type?{...headers,'Content-Type':type}:headers;};
+const driveSettingsRow=db=>db.prepare(`SELECT refresh_cipher IS NOT NULL AS connected,email,
+  (SELECT count(*) FROM (SELECT 1 FROM staff_library WHERE kind IS NULL AND packed_bytes IS NULL AND bytes>? AND object_key LIKE 'staff-library-%' GROUP BY object_key)) AS movable,
+  (SELECT coalesce(sum(bytes),0) FROM (SELECT max(bytes) AS bytes FROM staff_library WHERE kind IS NULL AND packed_bytes IS NULL AND bytes>? AND object_key LIKE 'staff-library-%' GROUP BY object_key)) AS movable_bytes
+  FROM library_drive WHERE id=1`).bind(maxFile,maxFile).first();
 export async function staffLibrary(request,env,identity,id,ctx){
   const url=new URL(request.url),tokens=linkTokens(request),staff=isStaff(identity);
   // Staff see the Library. Anyone else sees only what is shared with them by name or opened through a link.
@@ -75,6 +89,8 @@ export async function staffLibrary(request,env,identity,id,ctx){
   if(!id&&request.method==='GET'&&url.searchParams.has('editing'))
     return staff?libraryRoom(env).fetch(new Request('https://library.internal/editing')):json({editing:[]});
   if(!id&&request.method==='GET'&&url.searchParams.has('google'))return googleImport(request,identity);
+  if(!id&&url.searchParams.has('drive'))return driveSettings(request,env,identity);
+  if(id==='drive-callback'&&request.method==='GET')return driveSettings(request,env,identity,{callback:true});
   let response=await operate(request,env,identity,id,ctx,tokens);
   if(request.method!=='GET'&&response.ok){
     const event=url.searchParams.has('comments')?'comments':request.method==='POST'&&id?'responses':request.method==='PATCH'?'edit':'list';
@@ -250,7 +266,7 @@ async function operate(request,env,identity,id,ctx,tokens){
       return libraryActivity(db,params,visible,auditActions);
     }
     const items=query(`SELECT l.id,l.parent,l.name,coalesce(l.format,l.kind) AS kind,l.bytes,l.created_at,l.modified_at,l.trashed_at,l.revision,
-      CASE WHEN l.format='link' THEN l.content->>'url' END AS link,CASE WHEN l.format='shortcut' THEN l.content->>'target' END AS target,
+      CASE WHEN l.format='link' THEN l.content->>'url' END AS link,CASE WHEN l.object_key LIKE 'gdrive-ref:%' THEN substr(l.object_key,12) END AS drive_ref,CASE WHEN l.format='shortcut' THEN l.content->>'target' END AS target,
       l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
       p.name AS modified_by,p.user_id AS modified_by_id,
       l.staff_access,l.link_access,l.link_token,EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id) AS has_shares,
@@ -277,8 +293,11 @@ async function operate(request,env,identity,id,ctx,tokens){
     if(linked&&!extra.linked)throw new RequestError('This link was turned off or reset. Ask for a new one.',404);
     if(linked&&!roles.get(extra.linked)?.role)throw new RequestError(identity.email?'This link is limited to signed-in ACS accounts that have access.':'Sign in to open this link.',identity.email?403:401);
     if(params.has('items')||!staff)return json({items:shape((await items).results),maxFile,maxLarge,...extra});
-    const [{results},storage]=await Promise.all([items,teamStorage(env,true,ctx).catch(()=>null)]);
-    return json({items:shape(results),maxFile,maxLarge,storage,...extra});
+    const [{results},storage,drive]=await Promise.all([items,teamStorage(env,true,ctx).catch(()=>null),
+      driveSettingsRow(db).catch(()=>null)]);
+    // Large uploads go to Google Drive when an administrator has connected it.
+    const connected=Boolean(drive?.connected)&&driveConfigured(env);
+    return json({items:shape(results),maxFile,maxLarge,storage,drive:{connected,max:maxDrive,...(identity.admin?{email:drive?.email??null,movable:drive?.movable??0,movable_bytes:drive?.movable_bytes??0}:{})},...extra});
   }
   if(id&&method==='GET'&&new URL(request.url).searchParams.has('sharing'))
     return sharingInfo(db,identity,id,requireRole(await itemRole(db,identity,id,tokens),'viewer'));
@@ -306,22 +325,51 @@ async function operate(request,env,identity,id,ctx,tokens){
     file.object_key||=key(id);
     if(method==='PATCH'||method==='GET'&&new URL(request.url).searchParams.has('edit'))return nativeFile(request,env,identity,file,ctx,access);
     if(method!=='GET')missing();
+    if(isDriveKey(file.object_key)||isRefKey(file.object_key))return driveDownload(env,file.object_key,request,mediaHeaders(file.name));
+    // Videos and audio play from here, so a byte range is answered on its own (Safari needs it to play them).
+    const range=request.headers.get('range')?.match(/^bytes=(\d+)-(\d*)$/);
+    const size=file.packed_bytes?null:file.bytes;
+    if(range&&size&&Number(range[1])<size){
+      const offset=Number(range[1]),end=Math.min(size-1,range[2]?Number(range[2]):size-1);
+      const part=await bucket.get(file.object_key,{range:{offset,length:end-offset+1}});
+      if(!part)missing();
+      const headers=new Headers(mediaHeaders(file.name));
+      headers.set('Content-Range','bytes '+offset+'-'+end+'/'+size);headers.set('Content-Length',String(end-offset+1));headers.set('Accept-Ranges','bytes');
+      return new Response(part.body,{status:206,headers});
+    }
     const object=await bucket.get(file.object_key);
     if(!object)missing();
-    return new Response(object.body,{headers:attachment(file.name)});
+    const whole=new Response(object.body,{headers:mediaHeaders(file.name)});
+    whole.headers.set('Accept-Ranges','bytes');
+    return whole;
   }
   if(method==='POST'&&!id){
     const upload=request.headers.get('content-type')?.startsWith('multipart/form-data');
     const form=upload?await readUploadForm(request,maxFile+65536,'Files must be at most 25 MB.','Choose a file.'):null;
     // An imported Word, Excel or PowerPoint file arrives already converted.
     const body=upload?{}:await payload(request,2200000);
-    const file=upload?form.get('file'):body.picture!==undefined?await remotePicture(body.picture):null;
+    // A Google Drive file is copied here straight from Google. A large photo or video stays there and comes back as a link to make.
+    if(!upload&&body.google!==undefined&&!identity.email)throw new RequestError('Sign in to import from Google Drive.',401);
+    const copied=upload||body.google===undefined?null:await googleCopy(body.google,maxFile);
+    // A large photo or video stays in Google Drive and becomes a Library file that opens it from there.
+    const reference=copied&&!(copied instanceof Blob)?{id:googleLink(copied.link)?.id,size:Number(copied.size)||0,type:copied.type}:null;
+    if(reference&&!/^[A-Za-z0-9_-]{10,}$/.test(reference.id??''))return json({google_link:copied});
+    if(reference)body.name=withExtension(typeof body.name==='string'&&body.name.trim()?body.name:copied.name,reference.type);
+    const file=upload?form.get('file'):copied?new File([copied],typeof body.name==='string'&&body.name.trim()?body.name:copied.name):body.picture!==undefined?await remotePicture(body.picture):null;
     if((upload||file)&&(!(file instanceof Blob)||!file.size||file.size>maxFile))throw new RequestError('Choose a nonempty file up to 25 MB.');
     const name=nameOf(file?file.name:body.name),parent=(upload?form.get('parent'):body.parent)||null;
     if(parent&&(typeof parent!=='string'||!await query('SELECT id FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL',parent).first()))missing();
     if(!identity.email)throw new RequestError('Sign in to add to the Library.',401);
     requireFolder(identity,parent&&await itemRole(db,identity,parent,tokens),parent);
     const item=crypto.randomUUID();
+    if(reference){
+      const now=Date.now();
+      const result=await save(db,query(`INSERT INTO staff_library(id,parent,name,bytes,creator,created_at,object_key)
+        SELECT ?,?,?,?,?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL)`,
+        item,parent,name,reference.size,user,now,refPrefix+reference.id,parent,parent),logCreated(db,user,item,name,'import',now));
+      if(!result.meta.changes)throw new RequestError('The folder changed. Refresh the Library.',409);
+      return json({id:item,name});
+    }
     if(body.copy!==undefined&&!file)return copyFile(env,identity,body.copy,item,name,parent,ctx,tokens);
     const kind=file?null:body.kind??null;
     const imported=kind!==null&&kind!=='shortcut'&&body.content!==undefined;
@@ -360,7 +408,7 @@ async function operate(request,env,identity,id,ctx,tokens){
       const now=Date.now();
       const result=await save(db,query(`INSERT INTO staff_library(id,parent,name,bytes,creator,created_at,kind,format,content,digest,object_key,packed_bytes)
         SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL))
-          AND (? IS NULL OR (SELECT coalesce(sum(bytes),0) FROM (SELECT coalesce(packed_bytes,bytes) AS bytes FROM staff_library WHERE kind IS NULL AND bytes IS NOT NULL OR object_key IS NOT NULL GROUP BY coalesce(object_key,id)))<=?)`,
+          AND (? IS NULL OR (SELECT coalesce(sum(bytes),0) FROM (SELECT coalesce(packed_bytes,bytes) AS bytes FROM staff_library WHERE (kind IS NULL AND bytes IS NOT NULL OR object_key IS NOT NULL) AND coalesce(object_key,'') NOT LIKE 'gdrive%' GROUP BY coalesce(object_key,id)))<=?)`,
         item,parent,name,bytes,user,now,storedAs[kind]??kind,storedAs[kind]?kind:null,pack.packed?null:content,digest,objectKey,pack.packed?.byteLength??null,parent,parent,capacity,capacity),
         logCreated(db,user,item,name,file?'upload':imported?'import':'create',now));
       if(!result.meta.changes)throw new RequestError('The folder or available storage changed. Refresh the Library.',409);

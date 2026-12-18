@@ -42,7 +42,7 @@ export async function drillRecoverySet(source,destination,password,{now=Date.now
           db.prepare('SELECT attachment_key key,attachment_size size FROM messages WHERE attachment_key IS NOT NULL').all():[]),
         ...(tables.has('community_reels')?db.prepare('SELECT id key,size FROM community_reels WHERE created>? AND archived=0 AND (expires IS NULL OR expires>?)').all(now-86400000,now):[]),
         ...(tables.has('library_versions')?db.prepare(`SELECT coalesce(object_key,'staff-library-'||id) key FROM staff_library
-          WHERE object_key IS NOT NULL OR (kind IS NULL AND bytes IS NOT NULL)
+          WHERE (object_key IS NOT NULL OR (kind IS NULL AND bytes IS NOT NULL)) AND coalesce(object_key,'') NOT LIKE 'gdrive%'
           UNION SELECT object_key FROM library_versions WHERE object_key IS NOT NULL`).all():[]),
         ...(tables.has('shared_album_items')?db.prepare(`SELECT object_key key,size FROM shared_album_items
           UNION ALL SELECT thumb_key key,NULL size FROM shared_album_items WHERE thumb_key IS NOT NULL`).all():[]),

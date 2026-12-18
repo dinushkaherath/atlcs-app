@@ -43,12 +43,12 @@ test('holds block trash, deletion and version pruning; only administrators place
   await expect(library('admin','','PUT',{action:'release',ids:[folder.id]}));
   const activity=(await expect(library('admin','?activity=1&item='+folder.id))).rows.map(row=>row.action);
   assert.deepEqual(activity.slice(0,2),['release','hold']);
-  // Owners delete trash for good, files and all.
+  // Anyone who can trash it deletes trash for good, files and all; people without edit access cannot.
   await expect(library('staff','','PUT',{action:'trash',ids:[folder.id]}));
-  assert.equal((await library('otherStaff','','PUT',{action:'delete',ids:[folder.id]})).status,403);
+  assert.ok((await library('member','','PUT',{action:'delete',ids:[folder.id]})).status>=400);
   const key=db.prepare('SELECT object_key FROM staff_library WHERE id=?').get(file.id).object_key;
   assert.ok(objects.has(key));
-  await expect(library('staff','','PUT',{action:'delete',ids:[folder.id]}));
+  await expect(library('otherStaff','','PUT',{action:'delete',ids:[folder.id]}));
   assert.equal(db.prepare('SELECT count(*) AS n FROM staff_library WHERE id IN (?,?)').get(folder.id,file.id).n,0);
   assert.ok(!objects.has(key));
   // Automatic deletion follows the administrators' setting and skips holds.
