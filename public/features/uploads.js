@@ -1,4 +1,4 @@
-import {esc,icon,iconButton,showDialog} from '../ui.js';
+import {confirmAction,esc,icon,iconButton,showDialog} from '../ui.js';
 
 // Uploads run here rather than in the page that started them, so they keep going after the person moves to another
 // page. Leaving the page asks whether to keep them going in the background or cancel them. A tray at the bottom of the
@@ -108,10 +108,11 @@ function draw(){
     tray.className='notice upload-tray';
     tray.setAttribute('aria-label','Uploads');
     tray.innerHTML='<ul role="list"></ul>';
-    tray.onclick=event=>{
+    tray.onclick=async event=>{
       const row=event.target.closest('[data-upload]'),job=[...jobs].find(each=>String(each.id)===row?.dataset.upload);
       if(!job)return;
-      if(event.target.closest('[data-cancel]'))job.controller.abort(new Error('Upload cancelled.'));
+      // An upload can take minutes, so the X asks before stopping it; the upload may have ended while the question was open.
+      if(event.target.closest('[data-cancel]')&&job.running&&await confirmAction('Cancel this upload? '+job.label+' stops, and files not yet uploaded are not saved.',{label:'Cancel upload',danger:true})&&job.running)job.controller.abort(new Error('Upload cancelled.'));
       if(event.target.closest('[data-dismiss]')){jobs.delete(job);draw();}
     };
     shell.append(tray);

@@ -59,7 +59,10 @@ def f(page,base,ids,out):
         g.goto(folder);expect(row('Minutes'+n+'.txt').first).to_be_visible(timeout=20000);g.wait_for_timeout(500);expect(row('Cancel me'+n+'.txt')).to_have_count(0)
         # The tray's own Cancel button stops an upload too.
         send('Tray cancel'+n+'.txt');g.evaluate("location.hash='#home'");leave.get_by_role('button',name='Continue in background').click()
-        tray.get_by_role('button',name='Cancel Uploading Tray cancel'+n+'.txt').click();expect(tray).to_contain_text('cancelled');release()
+        tray.get_by_role('button',name='Cancel Uploading Tray cancel'+n+'.txt').click()
+        # It asks first: closing the question keeps the upload going, and Cancel upload stops it.
+        ask=g.locator('dialog[data-action-dialog]');ask.get_by_role('button',name='Cancel',exact=True).click();expect(ask).to_have_count(0);expect(tray).not_to_contain_text('Tray cancel'+n+'.txt cancelled')
+        tray.get_by_role('button',name='Cancel Uploading Tray cancel'+n+'.txt').click();ask.get_by_role('button',name='Cancel upload').click();expect(tray).to_contain_text('Tray cancel'+n+'.txt cancelled');release()
         assert g.evaluate('document.documentElement.scrollWidth<=innerWidth')
         # A glimmer being shared keeps going after leaving the composer, and the tray says when it is shared.
         shares=[]
