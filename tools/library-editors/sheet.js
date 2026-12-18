@@ -1,5 +1,5 @@
 import {createUniver,LocaleType,mergeLocales} from '@univerjs/presets';
-import {UniverSheetsCorePreset} from '@univerjs/preset-sheets-core';
+import {UniverSheetsCorePreset,UniverMobileUIPlugin,UniverSheetsMobileUIPlugin,UniverUIPlugin,UniverSheetsUIPlugin} from '@univerjs/preset-sheets-core';
 import {UniverSheetsFilterPreset} from '@univerjs/preset-sheets-filter';
 import {UniverSheetsSortPreset} from '@univerjs/preset-sheets-sort';
 import core from '@univerjs/preset-sheets-core/locales/en-US';
@@ -8,9 +8,24 @@ import sort from '@univerjs/preset-sheets-sort/locales/en-US';
 import '@univerjs/preset-sheets-core/lib/index.css';
 import '@univerjs/preset-sheets-filter/lib/index.css';
 import '@univerjs/preset-sheets-sort/lib/index.css';
+// Phones get Univer's mobile workbench: a finger drag scrolls instead of selecting, pinch zooms,
+// selections have handles and the toolbar opens as a drawer. Tablets and computers keep the desktop one.
+// The app window's shorter side is under 600px on a phone in either orientation; iPads are wider.
+export const phone=()=>{
+ let view=window;
+ try{view=window.top;void view.innerWidth;}catch{view=window;}
+ return matchMedia('(pointer:coarse)').matches&&Math.min(view.innerWidth,view.innerHeight)<600;
+};
 export function create(container){
+ const mobile=phone();
+ const preset=UniverSheetsCorePreset({container,footer:{sheetBar:true,statisticBar:false,menus:false,zoomSlider:false},disableAutoFocus:mobile});
+ if(mobile)preset.plugins=preset.plugins.map(entry=>{
+   const [plugin,config]=Array.isArray(entry)?entry:[entry];
+   const swap=plugin===UniverUIPlugin?UniverMobileUIPlugin:plugin===UniverSheetsUIPlugin?UniverSheetsMobileUIPlugin:plugin;
+   return config?[swap,config]:swap;
+ });
  return createUniver({locale:LocaleType.EN_US,locales:{[LocaleType.EN_US]:mergeLocales(core,filter,sort)},presets:[
- UniverSheetsCorePreset({container,footer:{sheetBar:true,statisticBar:false,menus:false,zoomSlider:false},disableAutoFocus:false}),UniverSheetsFilterPreset(),UniverSheetsSortPreset()]});
+ preset,UniverSheetsFilterPreset(),UniverSheetsSortPreset()]});
 }
 
 // Normalize user cells into the existing ACS row model. Keep formatting separate
@@ -47,6 +62,16 @@ function mount(content,editable,changed,select){
     resources:[...(grid.filters||[])]});
   const sheetIndex=()=>book.getSheets().findIndex(tab=>tab.getSheetId()===book.getActiveSheet().getSheetId());
   if(!editable)book.setEditable(false);
+  // The phone menu opens on its Insert tab, which is empty without pictures and charts. Offer rows and columns there.
+  else if(phone())for(const [id,title,icon,insert] of [
+    ['row-above','Row above','InsertRowAboveDoubleIcon',(tab,cell)=>tab.insertRowBefore(cell.getRow())],
+    ['row-below','Row below','InsertRowBelowDoubleIcon',(tab,cell)=>tab.insertRowAfter(cell.getLastRow())],
+    ['column-left','Column left','LeftInsertColumnDoubleIcon',(tab,cell)=>tab.insertColumnBefore(cell.getColumn())],
+    ['column-right','Column right','RightInsertColumnDoubleIcon',(tab,cell)=>tab.insertColumnAfter(cell.getLastColumn())]])
+    api.createMenu({id:'acs.insert-'+id,title,icon,action(){
+      const tab=book.getActiveSheet(),cell=tab.getSelection()?.getActiveRange();
+      if(cell)insert(tab,cell);
+    }}).appendTo('ribbon.insert.cell');
   let updating=false,marks=[],dirty=false,range,peersNow=[],leaderNow=null;
   // A new tab is named like the first one, "Sheet 2", rather than Univer's "Sheet1".
   const created=api.addEvent(api.Event.SheetCreated,({worksheet})=>{
