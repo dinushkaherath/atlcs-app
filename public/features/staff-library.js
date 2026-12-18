@@ -335,10 +335,46 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     finally{busy=false;panel.removeAttribute('aria-busy');}
   }
   const report=error=>{status.textContent=error.message;};
+  // Trash, Restore and Delete forever show their result at once, as the server will save it; a failure puts the list back.
+  function applyLocally(action,ids){
+    const now=Date.now(),chosen=new Set(ids),before=data;
+    const inside=(test)=>{
+      const found=new Set(ids);
+      for(let grew=true;grew;){
+        grew=false;
+        for(const row of data.items)if(!found.has(row.id)&&found.has(row.parent)&&test(row)){found.add(row.id);grew=true;}
+      }
+      return found;
+    };
+    let items;
+    if(action==='delete'){
+      const gone=inside(()=>true);
+      items=data.items.filter(row=>!gone.has(row.id));
+    }else if(action==='trash'){
+      const moved=inside(row=>!row.trashed_at);
+      items=data.items.map(row=>moved.has(row.id)&&!row.trashed_at?{...row,trashed_at:now,revision:row.revision+1,...(chosen.has(row.id)?{modified_at:now,modified_by_id:me.user}:{})}:row);
+    }else if(action==='restore'){
+      const times=new Map(ids.map(id=>[id,byId.get(id)?.trashed_at]));
+      const back=new Set(ids);
+      for(let grew=true;grew;){
+        grew=false;
+        for(const row of data.items)if(!back.has(row.id)&&back.has(row.parent)&&row.trashed_at&&row.trashed_at===(times.get(row.parent)??byId.get(row.parent)?.trashed_at)){back.add(row.id);times.set(row.id,row.trashed_at);grew=true;}
+      }
+      items=data.items.map(row=>back.has(row.id)&&row.trashed_at?{...row,trashed_at:null,revision:row.revision+1,...(chosen.has(row.id)?{modified_at:now,modified_by_id:me.user}:{})}:row);
+    }else return ()=>{};
+    data={...data,items};
+    for(const id of ids)selected.delete(id);
+    anchor=null;
+    draw();actions();
+    return ()=>{data=before;if(active()){draw();actions();}};
+  }
   const edit=(action,ids,fields={})=>run(async()=>{
     const entries=ids.map(id=>byId.get(id));
     const expected=Object.fromEntries(entries.map(row=>[row.id,row.revision]));
-    await api(path,jsonRequest('PUT',{action,ids,expected,...fields}));
+    const undo=action==='trash'||action==='restore'?applyLocally(action,ids):null;
+    try{await api(path,jsonRequest('PUT',{action,ids,expected,...fields}));}
+    catch(error){undo?.();throw error;}
+    if(undo)invalidate('edit');
     const inverse={rename:{action:'rename',name:entries[0].name},move:{action:'move',parent:entries[0].parent},
       trash:{action:'restore'},restore:{action:'trash'}};
     const label={rename:'Renamed',move:'Moved',trash:'Trashed',restore:'Restored'}[action];
@@ -346,7 +382,16 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const suffix=action==='rename'?' → '+fields.name:action==='move'?' → '+(byId.get(fields.parent)?.name||'Library'):'';
     rememberFiles(me.user,label+' · '+names+suffix,entries,inverse[action],{action,...fields});
     return {move:'Moved',rename:'Renamed',trash:'Moved to trash',restore:'Restored'}[action]+' · '+ids.length;
-  });
+  },action!=='trash'&&action!=='restore');
+  // Deletes at once on screen; the live check then confirms with the saved list.
+  async function removeForever(ids){
+    const undo=applyLocally('delete',ids);
+    let deleted=0;
+    try{for(let at=0;at<ids.length;at+=500)deleted+=(await deleteForever(ids.slice(at,at+500))).deleted;}
+    catch(error){undo();invalidate('sync');throw error;}
+    invalidate('sync');
+    return deleted;
+  }
   let folderHash;
   // Start a file's download while the pointer is still on it. Reuse it only for a few seconds.
   const ahead=new Map();
@@ -582,7 +627,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     if(action==='star'||action==='unstar')return run(async()=>{await star(ids,action==='star');return action==='star'?'Starred.':'Star removed.';});
     if(action==='delete'){
       if(!await confirmAction('Delete '+(items.length===1?'“'+items[0].name+'”':items.length+' items')+' forever? '+(items.some(row=>row.bytes===null)?'Everything inside goes too. ':'')+'This cannot be undone.',{label:'Delete forever',danger:true}))return;
-      return run(async()=>{const {deleted}=await deleteForever(ids);return deleted===1?'Deleted forever.':deleted+' items deleted forever.';});
+      return run(async()=>{const deleted=await removeForever(ids);return deleted===1?'Deleted forever.':deleted+' items deleted forever.';},false);
     }
     const filled=items.some(row=>row.bytes===null&&data.items.some(child=>child.parent===row.id&&!child.trashed_at));
     if(action==='trash'&&!await confirmAction('Move '+(items.length===1?'“'+items[0].name+'”':items.length+' items')+(filled?' and everything in '+(items.length===1?'it':'them'):'')+' to trash for everyone who can open '+(items.length===1&&!filled?'it':'them')+'?',{label:'Move to trash',danger:true}))return;
@@ -596,11 +641,10 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const kept=rows.length-ids.length;
     if(!await confirmAction(`Delete ${ids.length===1?'1 item':ids.length+' items'} in trash forever, with everything inside them? This cannot be undone.${kept?' '+(kept===1?'1 item stays':kept+' items stay')+' because it is on hold or you cannot edit it.':''}`,{label:'Empty trash',danger:true}))return;
     return run(async()=>{
-      let deleted=0;
-      for(let at=0;at<ids.length;at+=500)deleted+=(await deleteForever(ids.slice(at,at+500))).deleted;
+      const deleted=await removeForever(ids);
       selected.clear();
       return deleted===1?'Deleted forever.':deleted+' items deleted forever.';
-    });
+    },false);
   }
   // Uploads and imports keep going when the person leaves the Library; leaving asks whether to continue or cancel them.
   // The open Library, wherever it is, refreshes when one ends.

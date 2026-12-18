@@ -36,8 +36,13 @@ export async function purge(env,ids){
     SELECT l.id,l.object_key,l.thumbnail FROM staff_library l WHERE l.id IN (SELECT id FROM tree)`).bind(list).all();
   const {results:versions}=await db.prepare(`${subtree} SELECT object_key FROM library_versions WHERE file_id IN (SELECT id FROM tree) AND object_key IS NOT NULL`).bind(list).all();
   const removed=new Set(keys.map(row=>row.id));
-  const result=await db.prepare(`${subtree} DELETE FROM staff_library WHERE id IN (SELECT id FROM tree) AND trashed_at IS NOT NULL AND held_at IS NULL`).bind(list).run();
-  if(result.meta.changes!==removed.size)throw new RequestError('Something here changed or is on hold. Refresh the Library.',409);
+  if(!removed.size)return 0;
+  // All or nothing: nothing is deleted when anything in the tree is out of trash or on hold.
+  // D1 counts rows removed by ON DELETE CASCADE in meta.changes, so check what is left instead of that count.
+  await db.prepare(`${subtree} DELETE FROM staff_library WHERE id IN (SELECT id FROM tree)
+    AND NOT EXISTS(SELECT 1 FROM staff_library WHERE id IN (SELECT id FROM tree) AND (trashed_at IS NULL OR held_at IS NOT NULL))`).bind(list).run();
+  if(await db.prepare('SELECT 1 FROM staff_library WHERE id IN (SELECT value FROM json_each(?)) LIMIT 1').bind(JSON.stringify([...removed])).first())
+    throw new RequestError('Something here was restored or is on hold. Refresh the Library.',409);
   // A stored file can belong to several items (identical uploads); keep it while any remains.
   for(const key of new Set([...keys.map(row=>row.object_key),...versions.map(row=>row.object_key)].filter(Boolean))){
     const still=await db.prepare('SELECT 1 FROM staff_library WHERE object_key=? UNION ALL SELECT 1 FROM library_versions WHERE object_key=? LIMIT 1').bind(key,key).first();

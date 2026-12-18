@@ -75,11 +75,13 @@ def run(engine):
         expect(row('Weekly coordination agenda').locator('.library-badge[title="Available offline"]')).to_be_visible(timeout=10000)
         # Trash, then delete forever.
         menu('Group photo.jpg','Move to trash');dialog().get_by_role('button',name='Move to trash').click()
-        expect(row('Group photo.jpg')).to_have_count(0,timeout=10000)
-        g.goto(base+'/#team/coord/library/trash');expect(row('Group photo.jpg')).to_be_visible(timeout=20000)
+        # Trash shows it at once, without reloading, and Delete forever removes it at once.
+        expect(row('Group photo.jpg')).to_have_count(0,timeout=1500)
+        g.get_by_role('link',name='Trash').first.click();expect(row('Group photo.jpg')).to_be_visible(timeout=1500)
         row('Group photo.jpg').get_by_role('button',name=re.compile('forever')).click()
         dialog().get_by_role('button',name='Delete forever').click()
-        expect(row('Group photo.jpg')).to_have_count(0,timeout=10000)
+        expect(row('Group photo.jpg')).to_have_count(0,timeout=1500)
+        expect(g.locator('#staff-library-status, [role=status]').filter(has_text='Refresh')).to_have_count(0)
         assert q("select count(*) from staff_library where name='Group photo.jpg'")[0]==0
         # Empty trash deletes everything there at once.
         g.goto(base+'/#team/coord/library');menu('Retreat flyer.pdf','Move to trash');dialog().get_by_role('button',name='Move to trash').click()
