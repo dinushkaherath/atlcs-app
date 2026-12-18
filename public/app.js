@@ -21,6 +21,17 @@ import {applyAppTextSize,applyHandedness} from './features/theme.js';
 import {clearInputProtection,hasUnsavedInput} from './features/forms.js';
 import {startMorningRevival} from './features/morning-revival.js';
 
+
+// Staff/admin CSS is the largest stylesheet; only staff routes need it.
+let staffCssLoaded=false;
+function ensureStaffCss(){
+  if(staffCssLoaded)return;staffCssLoaded=true;
+  const link=document.createElement('link');
+  link.rel='stylesheet';link.href='styles/staff.css';
+  document.head.append(link);
+}
+window.addEventListener('hashchange',()=>{if(/^#(?:staff|admin|finance|appointments)(?:\/|$)/.test(location.hash))ensureStaffCss();});
+if(/^#(?:staff|admin|finance|appointments)(?:\/|$)/.test(location.hash))ensureStaffCss();
 keepTabFocus(document.body);
 applyAppTextSize();
 applyHandedness();
@@ -56,7 +67,7 @@ document.querySelectorAll('[data-icon]').forEach(el=>{el.innerHTML=icon(el.datas
 const messageLink=document.querySelector('.header-messages');
 let morningRevivalActive=false;
 // Poll only while visible; push and successful read events bypass the interval.
-const UNREAD_POLL_MS=10000;
+const UNREAD_POLL_MS=30000;
 let unreadRequest,unreadChecked=0,unreadAgain=false,unreadGeneration=0,unreadInterval=UNREAD_POLL_MS,unreadSample;
 const messageBadge=document.createElement('span');
 messageBadge.className='header-unread';messageBadge.hidden=true;
@@ -1060,7 +1071,7 @@ async function checkAnnouncementPopups(){
 }
 window.setTimeout(checkAnnouncementPopups,1000);
 setupDialog?.addEventListener('close',()=>window.setTimeout(checkAnnouncementPopups,300));
-window.setInterval(checkAnnouncementPopups,15000);
+window.setInterval(checkAnnouncementPopups,60000);
 window.addEventListener('focus',checkAnnouncementPopups);
 window.addEventListener('online',checkAnnouncementPopups);
 document.addEventListener('visibilitychange',checkAnnouncementPopups);

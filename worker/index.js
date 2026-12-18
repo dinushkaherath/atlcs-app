@@ -217,7 +217,12 @@ export default {
     const crossOriginWrite=!['GET','HEAD','OPTIONS'].includes(request.method)&&(request.headers.get('sec-fetch-site')==='cross-site'||(origin&&origin!==new URL(request.url).origin));
     const response=crossOriginWrite?json({error:'Cross-origin writes are not allowed.'},403):await handleRequest(request,env,ctx);
     const secured=new Response(response.body,response);
-    if(new URL(request.url).pathname.startsWith('/api/')&&!/no-store/i.test(secured.headers.get('Cache-Control')||''))secured.headers.set('Cache-Control','private, no-store');
+    if(new URL(request.url).pathname.startsWith('/api/')&&!/no-store/i.test(secured.headers.get('Cache-Control')||'')){
+      // Public catalog/schedule reads: browser-private short cache + SWR.
+      // Never shared-cache: these endpoints are still auth-gated.
+      const publicRead=request.method==='GET'&&!new URL(request.url).searchParams.has('mine')&&/^\/api\/(?:media|reading-schedule|reading-plans|announcements|home-photos|home-scripture|more-resources|events)(?:\/|$)/.test(new URL(request.url).pathname)&&secured.ok;
+      secured.headers.set('Cache-Control',publicRead?'private, max-age=30, stale-while-revalidate=300':'private, no-store');
+    }
     const ebook=new URL(request.url).pathname==='/assets/ebooks/himself.pdf'&&secured.headers.get('Content-Type')==='application/pdf';
     secured.headers.set('Permissions-Policy','geolocation=(), payment=()');
     if(new URL(request.url).protocol==='https:')secured.headers.set('Strict-Transport-Security','max-age=31536000');

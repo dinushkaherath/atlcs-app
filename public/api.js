@@ -97,6 +97,7 @@ export function staffEditHistory(user,term){
   return history;
 }
 export async function clearAccountCache(account=deviceAccount){
+  for(const key of [...swrMemory.keys()])if(!account||key.startsWith(privateDataPrefix+account+' '))swrMemory.delete(key);
   if(!account)return;
   if(deviceAccount===account){
     deviceAccount=null;
@@ -217,7 +218,29 @@ export async function libraryOffline(user,action,id){
 }
 // One part of a large upload: raw bytes, with a longer wait than ordinary requests.
 export const sendUploadPart=(path,body,signal,timeoutMs=180000)=>requestJSON('/api/'+path,{method:'PUT',body,signal,cache:'no-store',headers:accountHeaders(undefined,deviceAccount)},timeoutMs);
+// In-memory stale-while-revalidate: repeat navigations within the TTL render
+// from memory with zero requests; concurrent calls share one in-flight fetch.
+const swrMemory=new Map();
+const swrTtlMs=path=>publicData.test(path)||path.startsWith('events?')?60000:30000;
 async function cachedData(path,init,cacheName,account){
+  const memoryKey=cacheName+' '+path;
+  const hit=swrMemory.get(memoryKey);
+  if(hit&&!init.signal?.aborted){
+    if(hit.promise)return hit.promise;
+    if(Date.now()-hit.time<swrTtlMs(path))return hit.data;
+  }
+  const promise=cachedDataNetwork(path,init,cacheName,account);
+  swrMemory.set(memoryKey,{promise,time:Date.now()});
+  try{
+    const data=await promise;
+    if(swrMemory.get(memoryKey)?.promise===promise)swrMemory.set(memoryKey,{data,time:Date.now()});
+    return data;
+  }catch(error){
+    if(swrMemory.get(memoryKey)?.promise===promise)swrMemory.delete(memoryKey);
+    throw error;
+  }
+}
+async function cachedDataNetwork(path,init,cacheName,account){
   const url=new URL('/api/'+path,location.origin);
   const cache=await caches.open(cacheName).catch(()=>null);
   const cacheURL=new URL(url);

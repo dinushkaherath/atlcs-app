@@ -2,14 +2,17 @@ const scriptParams=new URL(self.location.href).searchParams;
 const version=scriptParams.get('v');
 const repair=scriptParams.get('repair');
 const STATIC_CACHE='atlcs-static-'+(version||'2.1')+(repair&&/^[a-z0-9]{1,20}$/.test(repair)?'-repair-'+repair:'');
-const SHELL=['/','/style.css','/styles/layout.css','/styles/glimmers.css','/styles/theme.css','/styles/refinements.css','/app.js','/item-links.js','/domain-endings.js','/startup.js','/viewport.js','/api.js','/features/bible.js','/features/reading-plans.js','/features/reading-storage.js','/assets/rcv/word-counts.js','/bible-references.js','/scripture-schedule.js','/pronunciations.js','/assets/bible-pronunciations.json','/get-rooted-schedule.js','/bible-translations.js','/bible-book-revisions.js','/features/offline-library.js','/songbase-data.js','/song-media.js','/assets/song-index.json','/assets/english-hymnal-index.json','/assets/translated-hymnal-index.json','/features/songs.js','/features/custom-songs.js','/features/data.js','/features/search.js','/features/search-phrase.js','/story-playback.js','/ui.js','/preference-sync.js','/account-content.js','/groups.js','/player.js','/media-analytics.js','/app-usage.js','/usage-pages.js','/features/app-usage-admin.js','/youtube.js','/features/youtube-floating.js','/offline-media.js','/reels.js','/admin.js','/features/admin-workspace.js','/features/media-analytics-admin.js','/features/asset-library.js','/features/shared-albums.js','/features/album-viewer.js','/song-lyrics.js','/song-chords.js','/chord-charts.js','/features/account.js','/features/account-entry.js','/features/signup.js','/features/staff-signups.js','/features/announcements.js','/announcement-links.js','/team-routes.js','/features/catalog.js','/features/community-common.js','/features/components.js','/features/dashboard.js','/features/scripture-schedule.js','/features/events.js','/event-calendar.js','/features/event-repeat.js','/features/events-rsvp.js','/features/events-attendance.js','/features/event-series-stats.js','/features/event-manage.js','/features/event-headcount.js','/headcount-calc.js','/event-rsvp-fields.js','/csv.js','/features/fellowship.js','/features/forms.js','/features/glimmers.js','/features/glimmer-tags.js','/features/glimmer-camera.js','/features/home.js','/features/resource-pages.js','/features/personal-library.js','/features/payment-sandbox.js','/features/giving.js','/features/shop.js','/features/finance.js','/features/finance-budget.js','/finance-budget-calc.js','/features/image-upload.js','/features/media.js','/features/media-order.js','/features/manage-collections.js','/features/manage-more.js','/features/manage-users.js','/features/messages.js','/features/admin-messages.js','/features/chat-search.js','/features/chat-attachments.js','/features/direct-messages.js','/chat-mentions.js','/features/navigation.js','/features/notifications.js','/quiet-hours.js','/notification-categories.js','/features/morning-revival.js','/features/seven-minutes.js','/features/photo-frame.js','/features/photo-viewer.js','/features/profile.js','/features/routes.js','/features/staff.js','/features/staff-grid.js','/features/timesheet-zone.js','/features/staff-reports.js','/features/staff-settings.js','/features/staff-students.js','/features/student-filters.js','/features/student-export.js','/vendor/pdfmake.js','/features/appointments.js','/features/staff-dashboard.js','/features/staff-coord.js','/features/staff-library.js','/features/team-history.js','/features/library-viewer.js','/features/library-files.js','/features/library-history.js','/features/library-share.js','/features/library-comments.js','/features/library-import.js','/features/library-upload.js','/features/library-organize.js','/office-import.js','/unzip.js','/features/shared-files.js','/features/library-editors.js','/features/editor-builds.js','/features/library-studio.js','/features/library-schedule.js','/schedule-calc.js','/features/library-presence.js','/features/library-export.js','/features/library-chart.js','/features/library-print-tab.js','/vendor/office/doc.js','/vendor/office/deck.js','/vendor/office/book.js','/library-sheet.js','/vendor/fflate.js','/features/coord-documents.js','/vendor/ot-text.js','/coord-calc.js','/features/staff-todos.js','/features/staff-ui.js','/staff-calc.js','/styles/staff.css','/features/theme.js','/features/transpose.js','/features/updates.js','/features/uploads.js','/features/verse-tools.js','/manifest.webmanifest','/assets/acs-icon.png','/assets/acs-intro.jpg','/assets/acs-intro-preview.jpg','/ebooks.js','/features/studies.js','/features/ebooks.js','/features/pdf-reader.js','/assets/pdfjs/5.7.284/pdf.min.mjs','/assets/pdfjs/5.7.284/pdf.worker.min.mjs','/assets/pdfjs/5.7.284/standard_fonts/FoxitSerif.pfb','/assets/pdfjs/5.7.284/standard_fonts/FoxitSerifBold.pfb','/assets/pdfjs/5.7.284/standard_fonts/LiberationSans-Regular.ttf','/assets/pdfjs/5.7.284/standard_fonts/LiberationSans-Bold.ttf','/assets/ebooks/himself.pdf'];
+const SHELL=['/','/style.css','/styles/layout.css','/styles/glimmers.css','/styles/theme.css','/styles/refinements.css','/app.js','/startup.js','/viewport.js','/api.js','/ui.js','/item-links.js','/team-routes.js','/player.js','/youtube.js','/preference-sync.js','/account-content.js','/app-usage.js','/features/personal-library.js','/features/search.js','/features/reading-storage.js','/features/catalog.js','/features/media.js','/features/components.js','/features/navigation.js','/features/routes.js','/features/offline-library.js','/features/updates.js','/features/theme.js','/features/forms.js','/features/morning-revival.js','/manifest.webmanifest','/assets/acs-icon.png'];
+// Route/staff/media modules are runtime-cached on first use (see fetch handler),
+// not precached: precaching ~170 files atomically made every release re-download
+// several MB and one failed file failed the whole install.
 const shellPaths=new Set(SHELL);
 const accountAsset=path=>/^\/assets\/(?:bible\/|rcv\/.*\.json$|ebooks\/|(?:bible-pronunciations|[a-z-]*song-index|[a-z-]*hymnal-index)\.json$)/.test(path);
-const shellFiles=[...SHELL,'/assets/rcv/books.json',...Array.from({length:66},(_,i)=>'/assets/rcv/'+i+'.json')];
+const shellFiles=[...SHELL,'/assets/song-index.json','/assets/english-hymnal-index.json','/assets/translated-hymnal-index.json','/assets/bible-pronunciations.json','/assets/rcv/books.json',...Array.from({length:66},(_,i)=>'/assets/rcv/'+i+'.json')];
 async function fillAccountFiles(cache){
   const paths=shellFiles.filter(accountAsset);
   const missing=(await Promise.all(paths.map(async path=>(await cache.match(path))?null:path))).filter(Boolean);
-  await cache.addAll(missing.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
+  await Promise.allSettled(missing.map(async path=>{const res=await fetch(new URL(path,self.location.href),{redirect:'error'});if(res.ok)await cache.put(path,res);}));
 }
 async function signedIn(){
   const res=await fetch(new URL('/api/auth/status',self.location.href),{cache:'no-store'});
@@ -44,7 +47,7 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
   await checkShellVersion();
   const cache=await caches.open(STATIC_CACHE);
   const paths=shellFiles.filter(path=>!accountAsset(path));
-  await cache.addAll(paths.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
+  await Promise.allSettled(paths.map(async path=>{const res=await fetch(new URL(path,self.location.href),{redirect:'error'});if(res.ok)await cache.put(path,res);}));
   if(await signedIn())await fillAccountFiles(cache);
   await checkShellVersion();
   await self.skipWaiting();
@@ -271,6 +274,19 @@ self.addEventListener('fetch',event=>{
           return cached;
         }
       }catch{}
+    }
+    // Runtime stale-while-revalidate for route/staff/media modules: serve the
+    // cached copy instantly, refresh it in the background for next time.
+    if(cache&&!shellAsset&&!bibleAsset){
+      const cached=await cache.match(req).catch(()=>null);
+      if(cached){
+        cacheWrite=fetch(req).then(async res=>{
+          if(res.status===200&&!res.redirected&&!/^(?:audio|video)\//i.test(res.headers.get('content-type')||'')&&
+            !/\b(?:private|no-store)\b/i.test(res.headers.get('cache-control')||''))
+            await cache.put(req,res.clone()).catch(()=>{});
+        }).catch(()=>{});
+        return cached;
+      }
     }
     try{
       const res=await fetch(req);
