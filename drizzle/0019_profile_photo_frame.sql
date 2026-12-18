@@ -1,0 +1,1 @@
+ALTER TABLE profile_avatars ADD COLUMN frame TEXT NOT NULL DEFAULT '';

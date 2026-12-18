@@ -1,0 +1,68 @@
+name = "atlcs"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+keep_vars = true
+
+[vars]
+GLIMMER_CLEANUP_MODE = "dry-run"
+# Financial modules ship dormant. Only the isolated local preview may use Stripe test credentials.
+ACS_PAYMENT_MODE = "disabled"
+# Intake pause is separate from settlement/support when provider mode is configured.
+ACS_PAYMENT_NEW_CHECKOUTS = "none"
+ACS_PAYMENT_STEP_UP = "required"
+# Enable only after management accounts have enrolled and confirmed recovery.
+ACS_MANAGER_MFA_REQUIRED = "0"
+# New accounts must come through the sign-up form with a verified email (signups.js).
+ACS_REQUIRE_EMAIL_VERIFICATION = "1"
+# Owner-confirmed intended recipient and scope; not approval of tax treatment.
+ACS_PAYMENT_INTENDED_RECIPIENT = "The Church in Atlanta"
+ACS_PAYMENT_INTENDED_SCOPE = "event,giving,merchandise"
+
+[build]
+command = "node scripts/write-version.mjs"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/assets/*", "/signup", "/signup/", "/signup.html"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "atlcs"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "drizzle"
+
+# Add after the atlcs.app zone is active in the target Cloudflare account.
+[[routes]]
+pattern = "atlcs.app"
+custom_domain = true
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "atlcs-media"
+
+[triggers]
+crons = ["*/5 * * * *", "* * * * *"]
+
+# Derived public Songbase catalog; isolated from private media and media backups.
+[[r2_buckets]]
+binding = "SONGBASE_BUCKET"
+bucket_name = "atlcs-songbase"
+
+[[send_email]]
+name = "RESET_EMAIL"
+allowed_sender_addresses = ["noreply@atlcs.app"]
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
+[[durable_objects.bindings]]
+name = "LIBRARY_LIVE"
+class_name = "LibraryLive"
+
+[[migrations]]
+tag = "library-live-v1"
+new_sqlite_classes = ["LibraryLive"]

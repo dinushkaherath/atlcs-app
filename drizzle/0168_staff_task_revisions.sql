@@ -1,0 +1,1 @@
+ALTER TABLE staff_coord_tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;

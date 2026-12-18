@@ -1,0 +1,41 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readdir,readFile} from 'node:fs/promises';
+import {randomUUID,randomBytes,createHash} from 'node:crypto';
+import worker from '../worker/index.js';
+test('preference revisions reject stale concurrent writes and isolate accounts',async()=>{
+ const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');
+ try {
+ for(const f of (await readdir('drizzle')).filter(f=>f.endsWith('.sql')).sort())db.exec(await readFile('drizzle/'+f,'utf8'));
+ const compile=(sql,args=[])=>({bind:(...v)=>compile(sql,v),first:async()=>db.prepare(sql).get(...args)??null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>({meta:db.prepare(sql).run(...args)})});
+ const env={ACS_SESSION_SECRET:'test-only',DB:{prepare:compile,batch:async qs=>{db.exec('BEGIN');try{const r=await Promise.all(qs.map(q=>q.run()));db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}}};
+ const users=Array.from({length:3},(_,i)=>{const id=randomUUID(),token=randomBytes(32).toString('base64url');db.prepare('INSERT INTO accounts VALUES (?,?,?,?)').run(id,`test${i}@example.test`,'salt','hash');db.prepare('INSERT INTO account_sessions VALUES (?,?,?)').run(createHash('sha256').update(token).digest('base64url'),id,Date.now()+100000);return {id,token};});
+ db.prepare('INSERT INTO media_admins VALUES (?)').run(users[0].id);
+ const req=(who,path,body,method=body===undefined?'GET':'POST')=>worker.fetch(new Request('https://example.test/api/'+path,{method,headers:{cookie:'acs_account='+users[who].token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil:()=>{}});
+ const path='personal-preferences', key=path+'/verse-tools';
+ const switched=await worker.fetch(new Request('https://example.test/api/'+key,{method:'POST',headers:{cookie:'acs_account='+users[1].token,'Content-Type':'application/json','X-ACS-Account':users[0].id},body:JSON.stringify({value:{note:'private'},revision:0})}),env,{waitUntil:()=>{}});
+ assert.equal(switched.status,409);
+ assert.deepEqual((await (await req(1,path)).json()).preferences,{});
+ assert.equal((await req(0,key,{value:{note:'first'},revision:0})).status,200);
+ const snapshot=await (await req(0,path)).json();assert.equal(snapshot.revisions['verse-tools'],1);
+ const writes=await Promise.all([req(0,key,{value:{note:'A'},revision:1}),req(0,key,{value:{note:'B'},revision:1})]);
+ assert.deepEqual(writes.map(r=>r.status).sort(),[200,409]);
+ const current=await (await req(0,path)).json();assert.equal(current.revisions['verse-tools'],2);
+ assert.equal((await req(0,key,{value:{note:'stale'},revision:1})).status,409);
+ assert.deepEqual(await (await req(0,path)).json(),current);
+ assert.equal((await req(0,key,{value:{note:'old client'}})).status,400);
+ assert.deepEqual((await (await req(1,path)).json()).preferences,{});
+ assert.equal((await req(1,key,{value:{note:'separate'},revision:0})).status,200);
+ assert.deepEqual(await (await req(0,path)).json(),current);
+ const recording=randomUUID();
+ const progress={position:12,duration:80,complete:false,updated:Date.now(),mode:'audio',public:true};
+ assert.equal((await req(0,path+'/playback',{value:{[recording]:{...progress,public:false}},revision:0})).status,400);
+ assert.equal((await req(0,path+'/playback',{value:{[recording]:progress},revision:0})).status,200);
+ assert.equal((await req(0,path+'/playback-rate',{value:1.25,revision:0})).status,200);
+ const personal=(await (await req(0,path)).json()).preferences;
+ assert.deepEqual(personal.playback,{[recording]:progress});
+ assert.equal(personal['playback-rate'],1.25);
+ assert.equal(Object.hasOwn((await (await req(1,path)).json()).preferences,'playback'),false);
+ }finally{db.close();}
+});

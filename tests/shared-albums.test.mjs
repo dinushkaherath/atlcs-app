@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import worker from '../worker/index.js';
+import {libraryFixture,expect} from './helpers/library-fixture.mjs';
+import {pruneAlbumUploads} from '../worker/shared-albums.js';
+import {drainMediaDeletions} from '../worker/media-cleanup.js';
+
+const MiB=1048576;
+// A minimal JPEG header followed by filler bytes.
+const jpeg=(size=2048,fill=7)=>{const bytes=new Uint8Array(size).fill(fill);bytes.set([0xff,0xd8,0xff,0xe0,0x00,0x10]);return new Blob([bytes]);};
+const mp4=size=>{const bytes=new Uint8Array(size);bytes.set([0,0,0,24,...'ftypisom'.split('').map(c=>c.charCodeAt(0)),0,0,2,0,...'isom'.split('').map(c=>c.charCodeAt(0)),...'mp41'.split('').map(c=>c.charCodeAt(0))]);return bytes;};
+
+function albums(){
+  const fixture=libraryFixture();
+  const {db,accounts,env,background}=fixture;
+  db.prepare('INSERT INTO community_memberships(user_id,approved_at) VALUES (?,?)').run(accounts.member.id,Date.now());
+  const call=(person,path='',method='GET',data,headers={})=>{
+    const blob=data instanceof Blob||data instanceof Uint8Array;
+    return worker.fetch(new Request('https://example.test/api/albums'+path,{method,
+      headers:{...(person?{cookie:'acs_account='+accounts[person].token}:{}),...(data&&!blob?{'content-type':'application/json'}:{}),
+        ...(blob?{'content-length':String(data.size??data.byteLength)}:{}),...headers},
+      body:blob?data:data===undefined?undefined:JSON.stringify(data)}),env,{waitUntil:work=>background.push(work)});
+  };
+  return {...fixture,call};
+}
+
+test('staff create albums and only people given access can upload', async()=>{
+  const {call,accounts,db,objects,settle,env}=albums();
+  assert.equal((await call(null)).status,401);
+  assert.equal((await call('member','','POST',{title:'Retreat'})).status,403);
+  const {id}=await expect(call('staff','','POST',{title:'Fall retreat 2026',description:'Everyone’s photos'}),201);
+  // Members-only albums are invisible to people who were not added.
+  assert.equal((await call('member','/'+id)).status,404);
+  assert.deepEqual((await expect(call('member'))).albums,[]);
+  const added=await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:'viewer'},{userId:accounts.otherStaff.id,role:'contributor'}]}));
+  assert.equal(added.people.length,2);
+  await settle();
+  assert.equal(db.prepare("SELECT count(*) n FROM notification_inbox WHERE id LIKE 'albums:%'").get().n,2);
+  const view=await expect(call('member','/'+id));
+  assert.equal(view.album.canUpload,false);
+  assert.equal(view.album.people.every(p=>p.role!=='viewer'),true);
+  // A viewer cannot upload; a contributor can.
+  const path=type=>'/'+id+'/items?name=IMG_1.jpg&type='+type+'&width=4032&height=3024&taken=1790000000000';
+  assert.equal((await call('member',path('image/jpeg'),'POST',jpeg(),{'content-type':'image/jpeg'})).status,403);
+  assert.equal((await call('outsider',path('image/jpeg'),'POST',jpeg(),{'content-type':'image/jpeg'})).status,404);
+  const {item}=await expect(call('otherStaff',path('image/jpeg'),'POST',jpeg(),{'content-type':'image/jpeg'}),201);
+  assert.equal(item.width,4032);
+  assert.equal(item.camera,null);
+  // Camera and length are kept; a photo has no length, and control characters are dropped.
+  const detailed=await expect(call('otherStaff',path('image/jpeg')+'&camera=Apple%20iPhone%2015%0A&duration=5000','POST',jpeg(2048,7),{'content-type':'image/jpeg'}),201);
+  assert.equal(detailed.item.camera,'Apple iPhone 15');
+  assert.equal(detailed.item.duration,null);
+  // One item's details can be read on their own (for links to a single photo); others get 404.
+  const info=await expect(call('member','/'+id+'/items/'+detailed.item.id+'?info=1'));
+  assert.equal(info.item.camera,'Apple iPhone 15');assert.equal(info.item.uploader.length>0,true);assert.equal(info.item.canRemove,false);
+  assert.equal((await call('outsider','/'+id+'/items/'+detailed.item.id+'?info=1')).status,404);
+  await expect(call('otherStaff','/'+id+'/items/'+detailed.item.id,'DELETE'));
+  // A file whose bytes are not the claimed type is refused and not kept.
+  const before=objects.size;
+  assert.equal((await call('otherStaff',path('video/mp4'),'POST',jpeg(),{'content-type':'video/mp4'})).status,400);
+  assert.equal(objects.size,before);
+  await settle();
+  // The owner and the viewer are told once about new photos, the uploader is not.
+  const notices=db.prepare("SELECT user_id FROM notification_inbox WHERE title LIKE '%added to%'").all().map(r=>r.user_id).sort();
+  assert.deepEqual(notices,[accounts.member.id,accounts.staff.id].sort());
+  await expect(call('otherStaff',path('image/jpeg'),'POST',jpeg(3000,9),{'content-type':'image/jpeg'}),201);
+  await settle();
+  assert.equal(db.prepare("SELECT count(*) n FROM notification_inbox WHERE title LIKE '%added to%'").get().n,2);
+  // Viewers can open the original and the preview, and download with a file name.
+  const original=await call('member','/'+id+'/items/'+item.id+'?download=1');
+  assert.equal(original.status,200);
+  assert.match(original.headers.get('content-disposition'),/IMG_1\.jpg/);
+  assert.equal((await original.arrayBuffer()).byteLength,2048);
+  await expect(call('otherStaff','/'+id+'/items/'+item.id+'/thumb','PUT',jpeg(500,1),{'content-type':'image/jpeg'}));
+  const thumb=await call('member','/'+id+'/items/'+item.id+'?size=thumb');
+  assert.equal((await thumb.arrayBuffer()).byteLength,500);
+  assert.equal((await call('member','/'+id+'/items/'+item.id+'/thumb','PUT',jpeg(500,1),{'content-type':'image/jpeg'})).status,403);
+  // Viewers cannot remove other people's uploads; the uploader can, and the stored objects are queued for deletion.
+  assert.equal((await call('member','/'+id+'/items/'+item.id,'DELETE')).status,403);
+  const keys=db.prepare('SELECT object_key,thumb_key FROM shared_album_items WHERE id=?').get(item.id);
+  await expect(call('otherStaff','/'+id+'/items/'+item.id,'DELETE'));
+  await settle();
+  await drainMediaDeletions(env);
+  assert.equal(objects.has(keys.object_key),false);
+  assert.equal(objects.has(keys.thumb_key),false);
+});
+
+test('community albums, managers, revisions and album deletion', async()=>{
+  const {call,accounts,db,objects,settle,env}=albums();
+  const {id}=await expect(call('staff','','POST',{title:'Upper Room',audience:'community'}),201);
+  // Every approved member can view, but not upload. Unapproved accounts cannot view.
+  assert.equal((await expect(call('member','/'+id))).album.role,'viewer');
+  assert.equal((await call('outsider','/'+id)).status,404);
+  assert.equal((await expect(call('member'))).albums.length,1);
+  // Managers can add contributors but only the owner chooses managers.
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.otherStaff.id,role:'manager'}]}));
+  assert.equal((await call('otherStaff','/'+id+'/people','PUT',{people:[{userId:accounts.coach.id,role:'manager'}]})).status,403);
+  await expect(call('otherStaff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:'contributor'}]}));
+  const found=await expect(call('otherStaff','/'+id+'/people?q=Coa'));
+  assert.equal(found.people[0].userId,accounts.coach.id);
+  assert.equal((await call('member','/'+id+'/people?q=Coa')).status,403);
+  // Album changes are revision-checked.
+  const {album}=await expect(call('staff','/'+id));
+  await expect(call('otherStaff','/'+id,'PUT',{title:'Upper Room 2026',revision:album.revision}));
+  assert.equal((await call('staff','/'+id,'PUT',{title:'Stale',revision:album.revision})).status,409);
+  // A large video goes up in parts.
+  const size=20*MiB,video=mp4(size);
+  const started=await expect(call('member','/'+id+'/uploads','POST',{name:'Worship.mov',type:'video/quicktime',size}),201);
+  assert.equal(started.partSize,16*MiB);
+  await expect(call('member','/'+id+'/uploads/'+started.id+'?part=2','PUT',new Blob([video.slice(16*MiB)])));
+  assert.deepEqual((await expect(call('member','/'+id+'/uploads/'+started.id))).done,[2]);
+  assert.equal((await call('member','/'+id+'/uploads/'+started.id+'/complete','POST',{})).status,409);
+  await expect(call('member','/'+id+'/uploads/'+started.id+'?part=1','PUT',new Blob([video.slice(0,16*MiB)])));
+  const {item}=await expect(call('member','/'+id+'/uploads/'+started.id+'/complete','POST',{}),201);
+  assert.equal(item.size,size);
+  assert.equal(objects.get('album-'+item.id).byteLength,size);
+  // Unfinished uploads expire.
+  const stale=await expect(call('member','/'+id+'/uploads','POST',{name:'b.mp4',type:'video/mp4',size}),201);
+  db.prepare('UPDATE shared_album_uploads SET expires=1 WHERE id=?').run(stale.id);
+  await pruneAlbumUploads(env);
+  assert.equal(db.prepare('SELECT count(*) n FROM shared_album_uploads').get().n,0);
+  // Only the owner or an administrator deletes the album; its items go with it.
+  assert.equal((await call('otherStaff','/'+id,'DELETE')).status,403);
+  await expect(call('admin','/'+id,'DELETE'));
+  await settle();
+  assert.equal(db.prepare('SELECT count(*) n FROM shared_album_items').get().n,0);
+  await drainMediaDeletions(env);
+  assert.equal(objects.has('album-'+item.id),false);
+});

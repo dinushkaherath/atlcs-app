@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#ffffff">
+<script src="viewport.js"></script>
+<meta name="description" content="The Atlanta Christian Students app for media, Bible reading, songs, and small groups.">
+<link rel="icon" href="assets/acs-icon.png">
+<link rel="apple-touch-icon" href="assets/acs-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="modulepreload" href="app.js">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="styles/layout.css">
+<link rel="stylesheet" href="styles/glimmers.css">
+<link rel="stylesheet" href="styles/theme.css">
+<link rel="stylesheet" href="styles/refinements.css">
+<link rel="stylesheet" href="styles/staff.css">
+<title>ACS</title>
+</head>
+<body data-account-entry>
+<a class="skip" href="#main">Skip to content</a>
+<div class="glimmer-status-surface" aria-hidden="true"></div>
+<div class="shell">
+  <header class="topbar">
+    <div class="mobile-brand brand"><a class="logo-link" href="#glimmers" aria-label="ACS Glimmers" aria-keyshortcuts="7" title="Glimmers (7)"><img src="assets/acs-icon.png" alt=""></a><a href="#home">ACS</a></div>
+    <div class="breadcrumb">ACS <span>/</span> <strong id="breadcrumb">Home</strong></div>
+    <div class="header-actions">
+      <button class="icon-button search-trigger" type="button" aria-label="Search the app" title="Search the app (Ctrl+F or ⌘F)" aria-keyshortcuts="Control+f Meta+f" data-action="search" data-icon="search"></button>
+      <a class="icon-button header-announcements" href="#notifications" aria-label="Notifications" title="Notifications (8 or g then n)" aria-keyshortcuts="8" data-icon="bell"></a>
+      <a class="icon-button header-messages" href="#messages" aria-label="Messages" title="Messages (9 or g then i)" aria-keyshortcuts="9" data-icon="message"></a>
+      <a class="icon-button header-history" href="#history" aria-label="Play history" title="Play history" data-icon="history"></a>
+      <a class="icon-button profile-link" href="#profile" aria-label="Profile" title="Profile (0 or g then p)" aria-keyshortcuts="0" data-icon="profile"></a>
+    </div>
+  </header>
+  <div id="page-scroll">
+  <main id="main" tabindex="-1"><div id="view"><div class="empty startup-status" data-startup-status><p role="status">Opening ACS…</p><button type="button" class="button primary" hidden>Try again</button><a href="/recover.html" class="button outline" data-startup-repair hidden>Repair app files</a><p class="muted" data-startup-error hidden></p></div><noscript><p>Enable JavaScript to use ACS.</p></noscript></div><div id="media-stage" class="player-stage docked"></div><div id="view-after"></div></main>
+  </div>
+  <section id="mini" class="mini" aria-label="Now playing" hidden></section>
+  <nav id="mobile-nav" class="mobile-nav" aria-label="Main navigation"></nav>
+  <div id="notice" class="notice" role="status" hidden></div>
+</div>
+<dialog id="search-dialog" aria-labelledby="search-heading">
+  <form method="dialog" class="dialog-head"><h2 id="search-heading">Search the app</h2><button class="icon-button" aria-label="Close search" data-icon="x"></button></form>
+  <div class="dialog-content"><label class="field"><span>Bible, media, songs, groups, and pages</span><input id="hub-search" type="search" placeholder="Bible reference, title, lyrics, or link"></label><div id="hub-results"></div><p class="muted" data-shortcut-hint>Shortcuts: <kbd>Enter</kbd> focus first result; Enter again opens it · <kbd>↓</kbd> focus results · Arrow keys / <kbd>j</kbd><kbd>k</kbd> navigate results · <kbd>h</kbd>/<kbd>l</kbd> first/last result · <kbd>/</kbd> focuses a tab field or opens app search · <kbd>Ctrl+F</kbd>/<kbd>⌘F</kbd> opens app search · <kbd>`</kbd>/<kbd>Shift+`</kbd> cycles tabs</p></div>
+</dialog>
+<dialog id="keyboard-help-dialog" aria-labelledby="keyboard-help-heading">
+  <form method="dialog" class="dialog-head"><h2 id="keyboard-help-heading">Keyboard shortcuts</h2><button class="icon-button" aria-label="Close shortcuts" data-icon="x"></button></form>
+  <div class="dialog-content keyboard-shortcut-list">
+    <section><h3>App-wide shortcuts</h3>
+      <p><kbd>?</kbd> Show this guide.</p>
+      <p><kbd>/</kbd> Search Bible in Read; elsewhere, focus a search or text field in the current tab, or open app search if none is available.</p>
+      <p><kbd>Ctrl+F</kbd> / <kbd>⌘F</kbd> Open app search.</p>
+      <p><kbd>Ctrl+U</kbd> / <kbd>⌘U</kbd> Check for updates and reload if a new version is available.</p>
+      <p><kbd>1</kbd>–<kbd>5</kbd> Go directly to Home, Hear, Read, Sing, or More, respectively.</p>
+      <p><kbd>6</kbd> Open Staff Today, or toggle the Team menu while in Team (staff access required).</p>
+      <p><kbd>2</kbd>–<kbd>5</kbd> With the Team menu open, go to Today, Lists, Coord, or Sheet, respectively.</p>
+      <p><kbd>7</kbd>, <kbd>8</kbd>, <kbd>9</kbd>, <kbd>0</kbd> Open Glimmers, Notifications, Messages, or Profile, respectively.</p>
+      <p><kbd>`</kbd> / <kbd>Shift+`</kbd> Cycle through the main tabs.</p>
+      <p><kbd>g</kbd> then <kbd>h</kbd>, <kbd>e</kbd>, <kbd>r</kbd>, <kbd>s</kbd>, or <kbd>m</kbd> Go to Home, Hear, Read, Sing, or More.</p>
+      <p><kbd>g</kbd> then <kbd>n</kbd>, <kbd>i</kbd>, or <kbd>p</kbd> Go to Notifications, Messages (inbox), or Profile.</p>
+      <p><kbd>g</kbd> then <kbd>a</kbd> Open the Admin Panel (management access required), or return focus to its section navigation.</p>
+      <p>In search fields: <kbd>Enter</kbd> focuses the first result; press <kbd>Enter</kbd> again to open it.</p>
+      <p>Arrow keys or <kbd>j</kbd> / <kbd>k</kbd> move through items in lists and grids; <kbd>h</kbd> / <kbd>l</kbd> jump to the first / last item. Press Enter to open or activate the focused item.</p>
+      <p><kbd>gg</kbd> / <kbd>G</kbd> Go to the top / bottom of the page.</p>
+    </section>
+    <div data-current-shortcuts></div>
+    <details data-other-shortcuts><summary>Shortcuts for other pages</summary>
+    <section data-shortcuts-for="media"><h3>Hear</h3>
+      <p>In Hear: <kbd>j</kbd> / <kbd>k</kbd> Move through recordings, collections, and series in order.</p>
+      <p>With the player focused, <kbd>k</kbd> plays or pauses, <kbd>j</kbd> goes back 10 seconds, <kbd>l</kbd> goes forward 30 seconds, and <kbd>m</kbd> toggles mute.</p>
+    </section>
+    <section data-shortcuts-for="bible"><h3>Read</h3>
+      <p>In normal Read: <kbd>↑</kbd> / <kbd>↓</kbd> or <kbd>k</kbd> / <kbd>j</kbd> Focus the first verse, then move to the previous / next verse. <kbd>Enter</kbd> selects the focused verse. <kbd>Shift</kbd> + arrow keys or <kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd> extends the range; <kbd>Esc</kbd> clears selection.</p>
+      <p>In Read: <kbd>Space</kbd> Open or exit the scrollable full-screen chapter; <kbd>/</kbd> Search Bible in normal or full-screen view; Arrow keys or <kbd>j</kbd>/<kbd>k</kbd> move between verses without selecting them; <kbd>Page Up</kbd> / <kbd>Page Down</kbd> Scroll a page.</p>
+      <p>In the normal Read view, with a focused or selected verse: <kbd>p</kbd> Toggle pronunciation; <kbd>c</kbd> Toggle comparison; <kbd>i</kbd> Highlight; <kbd>n</kbd> Note; <kbd>m</kbd> Mark; <kbd>y</kbd> Copy; <kbd>v</kbd> Cycle Bible translations. Pronunciation, highlight and note work without selecting the focused verse. <kbd>t</kbd> Open today’s reading; <kbd>r</kbd> Mark the open daily reading complete; <kbd>Shift</kbd> + <kbd>r</kbd> Mark it incomplete (with confirmation).</p>
+    </section>
+    <section data-shortcuts-for="songs"><h3>Sing</h3>
+      <p>In the normal Sing song view: <kbd>f</kbd> Toggle favorite; <kbd>c</kbd> Cycle chord display; <kbd>i</kbd> Cycle instruments (guitar, ukulele, guitalele, piano); <kbd>+</kbd> / <kbd>=</kbd> Raise key; <kbd>-</kbd> Lower key; <kbd>s</kbd> Share song; <kbd>Space</kbd> Open full screen. In full screen, <kbd>g</kbd> Cycle chord display; <kbd>i</kbd> Cycle instruments; <kbd>1</kbd>–<kbd>9</kbd> / <kbd>0</kbd> Jump to stanza 1–10; <kbd>s</kbd> Cycle stanzas; <kbd>c</kbd> Jump to chorus; <kbd>+</kbd> / <kbd>=</kbd> Raise key; <kbd>-</kbd> Lower key; <kbd>/</kbd> Search songs (<kbd>Enter</kbd> in an empty search closes it); <kbd>Space</kbd> Exit full screen; <kbd>Enter</kbd> Switch between full song and stanza / chorus; arrow keys or <kbd>j</kbd>/<kbd>k</kbd> move between sections.</p>
+    </section>
+    <section data-shortcuts-for="admin"><h3>Admin Panel</h3>
+      <p><kbd>Ctrl+K</kbd> / <kbd>⌘K</kbd> Open the command palette.</p>
+      <p><kbd>g</kbd> then <kbd>t</kbd> searches admin tools; <kbd>/</kbd> focuses the current tool’s search when available. Arrow keys or <kbd>j</kbd> / <kbd>k</kbd> move between sections or tool actions. <kbd>Home</kbd> / <kbd>End</kbd> jump to the first / last section. <kbd>Enter</kbd> opens the focused section; <kbd>Tab</kbd> moves through fields and actions.</p>
+    </section>
+    <section data-shortcuts-for="messages direct-message"><h3>Chat</h3>
+      <p><kbd>Ctrl+Enter</kbd> / <kbd>⌘Enter</kbd> Send the message you’re composing.</p>
+    </section>
+    <section data-shortcuts-for="glimmers"><h3>Glimmers</h3>
+      <p>Use <kbd>←</kbd> and <kbd>→</kbd> to switch authors, or <kbd>↑</kbd> and <kbd>↓</kbd> to move between posts.</p>
+    </section>
+    <section data-shortcuts-for="staff"><h3>Team</h3>
+      <p>In Lists, press <kbd>s</kbd> for Students, <kbd>e</kbd> for Events, or <kbd>t</kbd> for To do.</p>
+      <p>In Coord, press <kbd>p</kbd> for Planning, <kbd>l</kbd> for Links, or <kbd>c</kbd> for Calendar.</p>
+      <p>In Team Library, use <kbd>↑</kbd> and <kbd>↓</kbd> to browse, hold Shift to select a range, or Shift-drag across rows. Enter opens an item, Space selects it, and ← goes up a folder. Use F2 to rename, M to move, and D to download.</p>
+      <p>On Today, <kbd>h</kbd> and <kbd>l</kbd> move left and right. From + Appointment, <kbd>↓</kbd> or <kbd>j</kbd> focuses Done when the next activity can be updated.</p>
+      <p>On Today, press <kbd>m</kbd> for My day or <kbd>t</kbd> for Team’s day when no activity card has focus or is under the pointer.</p>
+      <p>With focus or the pointer on an activity card, press <kbd>a</kbd> for Absent, <kbd>t</kbd> for Tardy, or <kbd>d</kbd> for Done.</p>
+      <p>On your timesheet, <kbd>w</kbd> opens the current week. With no activity selected, <kbd>t</kbd> jumps to the current time. Use arrow keys to move between activities and hold Shift to extend the selection.</p>
+    </section>
+    </details>
+    <p class="muted">Typing shortcuts are inactive while you type in a field. Press Escape to close this guide.</p>
+  </div>
+</dialog>
+<dialog id="browser-setup" aria-labelledby="browser-setup-heading">
+  <header class="dialog-head"><h2 id="browser-setup-heading">Set up ACS on this device</h2></header>
+  <div class="dialog-content">
+    <section data-welcome-guide hidden aria-labelledby="welcome-guide-heading">
+      <h3 id="welcome-guide-heading">Welcome to ACS!</h3>
+      <p>New here? Take a quick guided tour of the app. We’ll walk through the main tabs together.</p>
+      <p class="muted">You can take the tour anytime from Profile → App guide.</p>
+    </section>
+    <div class="stack" data-device-setup>
+      <strong data-install-label>Add ACS to your Home Screen</strong>
+      <p data-install-steps></p>
+      <strong>Turn on notifications</strong>
+      <p data-notification-steps>Open <strong>Notifications</strong> in ACS, choose <strong>Enable push notifications</strong>, then select <strong>Allow</strong>.</p>
+    </div>
+    <form method="dialog">
+      <label class="check-label" data-setup-opt-out><input type="checkbox" name="skip-setup">Don’t show me again</label>
+      <div class="type-actions">
+        <button class="button primary" value="tour" hidden>Start tour</button>
+        <button class="button outline" value="done" autofocus>Got it</button>
+        <button class="button outline" value="notifications" hidden>Open Notifications</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+<dialog id="power-user-prompt" class="action-dialog" aria-labelledby="power-user-title">
+  <form class="stack">
+    <h2 id="power-user-title">Are you a power user?</h2>
+    <p>Enable keyboard shortcuts on this device? Press <kbd>?</kbd> to see shortcuts for the current page. You can change this anytime in Profile.</p>
+    <p class="muted" role="status" hidden></p>
+    <div class="form-actions"><button class="button outline" value="off">Disable shortcuts</button><button class="button primary" value="on">Enable shortcuts</button></div>
+  </form>
+</dialog>
+<dialog id="app-tour" aria-labelledby="app-tour-title">
+  <div class="dialog-content tour-card">
+    <div class="tour-top"><p class="eyebrow" data-tour-progress></p><button class="text-button" type="button" data-tour-skip>Skip tour</button></div>
+    <div class="tour-title"><span data-tour-icon aria-hidden="true"></span><h2 id="app-tour-title"></h2></div>
+    <p data-tour-description></p>
+    <div data-tour-keyboard hidden><label class="check-label"><input type="checkbox" data-keyboard-preference> Enable keyboard shortcuts</label></div>
+    <div class="tour-dots" aria-hidden="true" data-tour-dots></div>
+    <div class="tour-actions"><button class="button outline" type="button" data-tour-back>Back</button><button class="button primary" type="button" data-tour-next autofocus>Next</button></div>
+  </div>
+</dialog>
+<script src="startup.js" defer></script>
+</body>
+</html>

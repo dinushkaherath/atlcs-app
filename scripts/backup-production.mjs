@@ -1,0 +1,26 @@
+// Exports D1 schema and data only. R2 objects and secrets require separate backups.
+import {mkdir,stat,chmod,rename,realpath} from 'node:fs/promises';
+import {resolve,join} from 'node:path';
+import {sealBackup,verifyBackup} from './backup-integrity.mjs';
+import {spawnSync} from 'node:child_process';
+import {backupTarget} from './backup-target.mjs';
+const {config,database:db}=await backupTarget(process.argv.includes('--staging'));
+const dest=process.env.ATLCS_PRODUCTION_BACKUP_DIR;
+if(!dest)throw new Error('Set ATLCS_PRODUCTION_BACKUP_DIR to a private directory outside the project.');
+const root=resolve(dest),project=await realpath('.');
+if(root===project||root.startsWith(project+'/'))throw new Error('Backups must be outside the project.');
+if(!process.argv.includes('--confirm'))throw new Error('Remote D1 export may temporarily block queries. Run during a maintenance window with --confirm.');
+process.umask(0o077);
+await mkdir(root,{recursive:true,mode:0o700});
+const canonical=await realpath(root);
+if(canonical===project||canonical.startsWith(project+'/'))throw new Error('Backup directory resolves inside the project.');
+if((await stat(root)).mode&0o077)throw new Error('Backup directory must be private (chmod 700).');
+const folder=join(root,'atlcs-'+new Date().toISOString().replaceAll(':','-'));
+await mkdir(folder,{mode:0o700});
+const partial=join(folder,'database.partial.sql'),output=join(folder,'database.sql');
+const r=spawnSync('npx',['wrangler@4.170.0','d1','export',db,'--config',config,'--remote','--output',partial,'--skip-confirmation'],{stdio:'inherit'});
+if(r.status!==0)throw new Error('D1 export failed. Do not restore from partial files.');
+if(!(await stat(partial)).size)throw new Error('D1 export is empty.');
+await chmod(partial,0o600);await rename(partial,output);
+await sealBackup(folder);await verifyBackup(folder);
+console.log('D1 export saved to '+output+'. Back up R2 media and secrets separately.');

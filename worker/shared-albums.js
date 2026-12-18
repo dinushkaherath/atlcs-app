@@ -1,0 +1,487 @@
+import {RequestError} from './common.js';
+import {json,payload,short,groupId} from './http.js';
+import {isStaff} from './roles.js';
+import {serveMediaFile} from './media-files.js';
+import {validateMediaHeader} from './upload-validation.js';
+import {communityLimit} from './rate-limits.js';
+import {teamStorage} from './team-storage.js';
+import {inboxChoice} from './notification-delivery.js';
+import {sendPush} from './notifications.js';
+import {drainMediaDeletions} from './media-cleanup.js';
+
+// Shared albums. A staff member creates an album and adds people as viewers, contributors or managers.
+// Only contributors, managers, the owner and administrators can upload. With audience 'community',
+// every approved community member can also view. Albums a person cannot open answer 404.
+const MiB=1048576;
+export const maxSimple=90*MiB;
+export const maxLarge=2*1024*MiB;
+const minPart=16*MiB,day=86400000,pageSize=60,maxThumb=600*1024,maxMembers=500;
+const rank={viewer:1,contributor:2,manager:3,owner:4};
+const roles=['viewer','contributor','manager'];
+export const albumTypes=['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/quicktime','video/webm'];
+const uuid=/^[a-f0-9-]{36}$/;
+const missing=()=>{throw new RequestError('Album not found.',404);};
+const objectKey=id=>'album-'+id;
+const thumbKey=id=>'album-thumb-'+id+'-'+crypto.randomUUID().slice(0,8);
+
+function requireRole(access,role,message){
+  if(rank[access.role]<rank[role])throw new RequestError(message,403);
+  return access;
+}
+
+async function albumAccess(db,identity,id){
+  if(!identity.email)throw new RequestError('Sign in to open shared albums.',401);
+  if(!uuid.test(id??''))missing();
+  const album=await db.prepare(`SELECT a.*,m.role AS member_role FROM shared_albums a
+    LEFT JOIN shared_album_members m ON m.album_id=a.id AND m.user_id=? WHERE a.id=?`).bind(identity.userId,id).first();
+  if(!album)missing();
+  const role=identity.admin||album.owner_id===identity.userId?'owner':album.member_role??
+    (album.audience==='community'&&identity.communityApproved?'viewer':null);
+  if(!role)missing();
+  return {album,role};
+}
+
+function meta(album,role,identity){
+  return {id:album.id,title:album.title,description:album.description,audience:album.audience,revision:album.revision,
+    cover:album.cover_item_id,createdAt:album.created_at,updatedAt:album.updated_at,role,
+    owner:album.owner_id===identity.userId,canUpload:rank[role]>=rank.contributor,canManage:rank[role]>=rank.manager,
+    canDelete:role==='owner'};
+}
+
+const nameOf=value=>{
+  const name=short(String(value??''),160).replace(/[\u0000-\u001f\\/]/g,' ').trim();
+  return name||'Photo';
+};
+const dimension=value=>{const n=Number(value);return Number.isInteger(n)&&n>0&&n<=40000?n:null;};
+const moment=value=>{const n=Number(value);return Number.isSafeInteger(n)&&n>0&&n<4102444800000?n:null;};
+
+async function listAlbums(db,identity){
+  if(!identity.email)throw new RequestError('Sign in to open shared albums.',401);
+  const user=identity.userId;
+  const {results}=await db.prepare(`SELECT a.id,a.title,a.description,a.audience,a.owner_id,a.updated_at,a.created_at,m.role AS member_role,
+      p.name AS owner_name,
+      (SELECT count(*) FROM shared_album_items i WHERE i.album_id=a.id) AS items,
+      (SELECT max(created_at) FROM shared_album_items i WHERE i.album_id=a.id) AS last_added,
+      c.id AS cover_id,c.mime AS cover_mime,c.thumb_key IS NOT NULL AS cover_thumb
+    FROM shared_albums a
+    LEFT JOIN shared_album_members m ON m.album_id=a.id AND m.user_id=?
+    LEFT JOIN profiles p ON p.user_id=a.owner_id
+    LEFT JOIN shared_album_items c ON c.id=coalesce(
+      (SELECT id FROM shared_album_items WHERE id=a.cover_item_id AND album_id=a.id),
+      (SELECT id FROM shared_album_items i WHERE i.album_id=a.id AND (i.thumb_key IS NOT NULL OR i.mime LIKE 'image/%') ORDER BY created_at DESC,id DESC LIMIT 1))
+    WHERE ?=1 OR a.owner_id=? OR m.user_id IS NOT NULL OR (a.audience='community' AND ?=1)
+    ORDER BY coalesce((SELECT max(created_at) FROM shared_album_items i WHERE i.album_id=a.id),a.created_at) DESC,a.id LIMIT 300`)
+    .bind(user,Number(Boolean(identity.admin)),user,Number(Boolean(identity.communityApproved))).all();
+  return json({canCreate:isStaff(identity),albums:results.map(row=>{
+    const role=identity.admin||row.owner_id===user?'owner':row.member_role??'viewer';
+    return {id:row.id,title:row.title,description:row.description,audience:row.audience,ownerName:row.owner_name||'',
+      items:row.items,lastAdded:row.last_added,createdAt:row.created_at,role,canUpload:rank[role]>=rank.contributor,
+      member:Boolean(row.member_role)||row.owner_id===user,
+      cover:row.cover_id?{id:row.cover_id,mime:row.cover_mime,thumb:Boolean(row.cover_thumb)}:null};
+  })});
+}
+
+async function people(db,id,includeViewers){
+  const {results}=await db.prepare(`SELECT m.user_id,m.role,coalesce(p.name,'') AS name FROM shared_album_members m
+    LEFT JOIN profiles p ON p.user_id=m.user_id WHERE m.album_id=?${includeViewers?'':" AND m.role<>'viewer'"}
+    ORDER BY CASE m.role WHEN 'manager' THEN 0 WHEN 'contributor' THEN 1 ELSE 2 END,coalesce(p.name,'') COLLATE NOCASE`).bind(id).all();
+  return results.map(row=>({userId:row.user_id,role:row.role,name:row.name||'ACS member'}));
+}
+
+const itemColumns=`i.id,i.name,i.caption,i.mime,i.size,i.width,i.height,i.taken_at,i.created_at,i.uploader_id,i.duration,i.camera,
+  i.thumb_key IS NOT NULL AS thumb,coalesce(p.name,'') AS uploader`;
+const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.caption,mime:row.mime,size:row.size,
+  width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
+  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId});
+
+async function albumDetail(request,db,identity,access){
+  const {album,role}=access,params=new URL(request.url).searchParams;
+  const offset=Number(params.get('offset')||0),type=params.get('type')||'all';
+  if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type))throw new RequestError('Invalid page.');
+  const manager=rank[role]>=rank.manager;
+  const [{results},count,owner,list]=await Promise.all([
+    db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id
+      WHERE i.album_id=? AND (?='all' OR (?='mine' AND i.uploader_id=?) OR i.mime LIKE ?||'/%')
+      ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?`).bind(album.id,type,type,identity.userId,type,pageSize+1,offset).all(),
+    offset?null:db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE mime LIKE 'image/%') AS photos,
+      count(*) FILTER(WHERE mime LIKE 'video/%') AS videos,count(DISTINCT uploader_id) AS contributors FROM shared_album_items WHERE album_id=?`).bind(album.id).first(),
+    offset?null:db.prepare("SELECT coalesce(name,'') AS name FROM profiles WHERE user_id=?").bind(album.owner_id??'').first(),
+    offset?null:people(db,album.id,manager)
+  ]);
+  const items=results.slice(0,pageSize).map(row=>itemShape(row,identity,manager));
+  return json({album:offset?undefined:{...meta(album,role,identity),ownerName:owner?.name||'',counts:count,people:list,
+    limits:{simple:maxSimple,large:maxLarge}},items,next:results.length>pageSize?offset+pageSize:null});
+}
+
+async function createAlbum(request,db,identity){
+  if(!identity.email)throw new RequestError('Sign in to create an album.',401);
+  if(!isStaff(identity))throw new RequestError('Only staff can create shared albums.',403);
+  const body=await payload(request);
+  const title=short(body.title,120),description=short(body.description,1000),audience=body.audience??'members';
+  if(!title)throw new RequestError('Enter an album name.');
+  if(!['members','community'].includes(audience))throw new RequestError('Choose who can view the album.');
+  const id=crypto.randomUUID(),now=Date.now();
+  await db.prepare('INSERT INTO shared_albums(id,title,description,audience,owner_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)')
+    .bind(id,title,description,audience,identity.userId,now,now).run();
+  return json({id},201);
+}
+
+async function updateAlbum(request,db,identity,access){
+  requireRole(access,'manager','Only album managers can change the album.');
+  const body=await payload(request),{album}=access;
+  if(!Number.isSafeInteger(body.revision))throw new RequestError('Reload the album before saving.');
+  const title=body.title===undefined?album.title:short(body.title,120);
+  const description=body.description===undefined?album.description:short(body.description,1000);
+  const audience=body.audience??album.audience;
+  if(!title)throw new RequestError('Enter an album name.');
+  if(!['members','community'].includes(audience))throw new RequestError('Choose who can view the album.');
+  let cover=album.cover_item_id;
+  if(body.cover!==undefined){
+    cover=body.cover===null?null:String(body.cover);
+    if(cover&&!await db.prepare('SELECT 1 FROM shared_album_items WHERE id=? AND album_id=?').bind(cover,album.id).first())throw new RequestError('That photo is no longer in the album.',404);
+  }
+  const result=await db.prepare(`UPDATE shared_albums SET title=?,description=?,audience=?,cover_item_id=?,updated_at=?,revision=revision+1
+    WHERE id=? AND revision=?`).bind(title,description,audience,cover,Date.now(),album.id,body.revision).run();
+  if(!result.meta.changes)throw new RequestError('Someone else changed this album. Reload it and try again.',409);
+  const next=await db.prepare('SELECT * FROM shared_albums WHERE id=?').bind(album.id).first();
+  return json({album:meta(next,access.role,identity)});
+}
+
+async function findPeople(db,identity,query){
+  const text=String(query??'').trim().slice(0,120);
+  if(!text)return [];
+  const email=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text),pattern=text.replace(/[\\%_]/g,c=>'\\'+c);
+  const {results}=await db.prepare(`SELECT a.user_id,coalesce(p.name,'') AS name,CASE WHEN lower(a.email)=lower(?) THEN a.email END AS email
+    FROM accounts a LEFT JOIN profiles p ON p.user_id=a.user_id
+    WHERE a.user_id<>? AND (${email?'lower(a.email)=lower(?)':"p.name LIKE ?||'%' ESCAPE '\\' OR p.name LIKE '% '||?||'%' ESCAPE '\\'"})
+    ORDER BY p.name COLLATE NOCASE LIMIT 12`).bind(text,identity.userId,...(email?[text]:[pattern,pattern])).all();
+  return results.filter(row=>row.name||row.email).map(row=>({userId:row.user_id,name:row.name,email:row.email??undefined}));
+}
+
+async function notify(env,ctx,users,{title,body,path,key}){
+  const recipients=[...new Set(users.filter(Boolean))];
+  if(!recipients.length)return;
+  const now=Date.now(),prefix='albums:'+key+':';
+  const {results}=await env.DB.prepare(`INSERT OR IGNORE INTO notification_inbox(id,user_id,title,body,path,created)
+    SELECT ?||a.user_id,a.user_id,?,?,?,? FROM accounts a WHERE a.user_id IN (SELECT value FROM json_each(?)) AND ${inboxChoice('albums','a.user_id')}
+    RETURNING id,user_id`).bind(prefix,title,body,path,now,JSON.stringify(recipients)).all();
+  const visible=new Set(results.map(row=>row.user_id));
+  const work=Promise.all(recipients.map(user=>sendPush(env,'staff_appointment',
+    {user,deliveryCategory:'albums',inboxId:visible.has(user)?prefix+user:undefined},{title,body,path,tag:prefix+user})
+    .catch(error=>console.error('Album push failed',error.name))));
+  if(ctx?.waitUntil)ctx.waitUntil(work);else await work;
+}
+const actorName=async(db,user)=>(await db.prepare('SELECT name FROM profiles WHERE user_id=?').bind(user).first())?.name||'Someone';
+
+async function changePeople(request,env,ctx,identity,access){
+  const db=env.DB,{album}=access;
+  requireRole(access,'manager','Only album managers can choose who has access.');
+  const body=await payload(request,40000);
+  let changes=body.people;
+  if(body.group!==undefined){
+    if(!groupId.test(body.group??'')||!roles.includes(body.role))throw new RequestError('Choose a group and an access level.');
+    if(!identity.admin&&!await db.prepare('SELECT 1 FROM members WHERE group_id=? AND user_id=?').bind(body.group,identity.userId).first())
+      throw new RequestError('You can add the members of groups you belong to.',403);
+    const {results}=await db.prepare(`SELECT m.user_id FROM members m JOIN accounts a ON a.user_id=m.user_id
+      WHERE m.group_id=? AND m.user_id<>? AND NOT EXISTS(SELECT 1 FROM shared_album_members s WHERE s.album_id=? AND s.user_id=m.user_id)`)
+      .bind(body.group,album.owner_id??'',album.id).all();
+    changes=results.map(row=>({userId:row.user_id,role:body.role}));
+  }
+  if(!Array.isArray(changes)||changes.length>maxMembers||changes.some(p=>!uuid.test(p?.userId??'')||(p.role!==null&&!roles.includes(p.role))))
+    throw new RequestError('Choose people, each as a viewer, contributor or manager.');
+  const ids=changes.map(p=>p.userId);
+  const [{results:known},{results:current}]=await Promise.all([
+    db.prepare('SELECT user_id FROM accounts WHERE user_id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all(),
+    db.prepare('SELECT user_id,role FROM shared_album_members WHERE album_id=?').bind(album.id).all()]);
+  const exists=new Set(known.map(row=>row.user_id)),before=new Map(current.map(row=>[row.user_id,row.role])),after=new Map(before);
+  const owner=access.role==='owner',statements=[],added=[],now=Date.now();
+  for(const person of changes){
+    if(!exists.has(person.userId))throw new RequestError('One of those accounts no longer exists.',404);
+    if(person.userId===album.owner_id)continue;
+    const was=before.get(person.userId);
+    // Managers choose viewers and contributors; the owner and administrators also choose managers.
+    if(!owner&&(person.role==='manager'||was==='manager'))throw new RequestError('Only the album owner can add or change managers.',403);
+    if(person.role===null){
+      if(!was)continue;
+      after.delete(person.userId);
+      statements.push(db.prepare('DELETE FROM shared_album_members WHERE album_id=? AND user_id=?').bind(album.id,person.userId));
+    }else{
+      if(was===person.role)continue;
+      if(!was||rank[person.role]>rank[was])added.push(person);
+      after.set(person.userId,person.role);
+      statements.push(db.prepare(`INSERT INTO shared_album_members(album_id,user_id,role,added_by,added_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(album_id,user_id) DO UPDATE SET role=excluded.role`).bind(album.id,person.userId,person.role,identity.userId,now));
+    }
+  }
+  if(after.size>maxMembers)throw new RequestError('An album can have up to '+maxMembers+' people. Let the whole community view it instead.');
+  if(statements.length){
+    statements.push(db.prepare('UPDATE shared_albums SET updated_at=? WHERE id=?').bind(now,album.id));
+    await db.batch(statements);
+  }
+  if(added.length&&body.notify!==false){
+    const actor=await actorName(db,identity.userId);
+    for(const role of roles){
+      const users=added.filter(p=>p.role===role&&p.userId!==identity.userId).map(p=>p.userId);
+      if(users.length)await notify(env,ctx,users,{title:actor+' shared an album with you',
+        body:(role==='viewer'?'You can view “':'You can add photos and videos to “')+album.title+'”.',
+        path:'#albums/'+album.id,key:album.id+':'+role+':'+now});
+    }
+  }
+  return json({people:await people(db,album.id,true),added:added.length});
+}
+
+async function checkSpace(env,ctx,size){
+  const storage=await teamStorage(env,false,ctx).catch(()=>null);
+  if(storage&&size>storage.available)throw new RequestError('This file would exceed the ACS storage budget. Ask an administrator to free space.',409);
+}
+
+// The header check reads the first bytes back from storage, so a large upload is never held in memory.
+async function storedHeader(bucket,key,mime,size){
+  const object=await bucket.get(key,{range:{offset:0,length:Math.min(4096,size)}});
+  if(!object)throw new RequestError('The upload could not be stored. Try again.',503);
+  const bytes=new Uint8Array(await new Response(object.body).arrayBuffer()).slice(0,4096);
+  return validateMediaHeader({type:mime,size,slice:(start=0,end=bytes.length)=>new Blob([bytes.slice(start,end)])});
+}
+
+async function addItem(env,ctx,identity,access,item){
+  const db=env.DB,bucket=env.MEDIA_BUCKET,now=Date.now();
+  try{await storedHeader(bucket,item.key,item.mime,item.size);}
+  catch(error){await bucket.delete(item.key).catch(()=>{});throw error;}
+  try{
+    await db.prepare(`INSERT INTO shared_album_items(id,album_id,uploader_id,object_key,name,mime,size,width,height,taken_at,duration,camera,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(item.id,access.album.id,identity.userId,item.key,item.name,item.mime,item.size,
+      item.width,item.height,item.takenAt,item.duration??null,item.camera??null,now).run();
+  }catch(error){
+    await bucket.delete(item.key).catch(()=>{});
+    if(/FOREIGN KEY/i.test(error.message))missing();
+    throw error;
+  }
+  // At most one "new photos" alert per uploader, album and hour.
+  const claim=await db.prepare('INSERT OR IGNORE INTO notification_claims VALUES (?,?,?,?) RETURNING id')
+    .bind('album-upload:'+access.album.id+':'+identity.userId+':'+Math.floor(now/3600000),now,identity.userId,crypto.randomUUID()).first();
+  if(claim){
+    const {results}=await db.prepare(`SELECT user_id FROM shared_album_members WHERE album_id=? AND user_id<>?
+      UNION SELECT owner_id FROM shared_albums WHERE id=? AND owner_id IS NOT NULL AND owner_id<>?`)
+      .bind(access.album.id,identity.userId,access.album.id,identity.userId).all();
+    const actor=await actorName(db,identity.userId);
+    await notify(env,ctx,results.map(row=>row.user_id),{title:actor+' added to “'+access.album.title+'”',
+      body:'New '+(item.mime.startsWith('video/')?'videos and photos':'photos')+' in the shared album.',path:'#albums/'+access.album.id,key:claim.id});
+  }
+  return {id:item.id,name:item.name,mime:item.mime,size:item.size,width:item.width,height:item.height,takenAt:item.takenAt,createdAt:now,
+    duration:item.duration??null,camera:item.camera??null,caption:'',uploader:await actorName(db,identity.userId),thumb:false,mine:true,canRemove:true};
+}
+
+function uploadFields(params,body){
+  const get=key=>body?body[key]:params.get(key);
+  const mime=String(get('type')??'').toLowerCase();
+  if(!albumTypes.includes(mime))throw new RequestError('Choose JPEG, PNG, WebP or GIF photos, or MP4, MOV or WebM videos.');
+  const duration=Number(get('duration'));
+  return {mime,name:nameOf(get('name')),width:dimension(get('width')),height:dimension(get('height')),takenAt:moment(get('taken')),
+    duration:mime.startsWith('video/')&&Number.isSafeInteger(duration)&&duration>0&&duration<86400000?duration:null,
+    camera:short(String(get('camera')??''),80).replace(/[\u0000-\u001f]/g,' ').trim()||null};
+}
+
+async function simpleUpload(request,env,ctx,identity,access){
+  requireRole(access,'contributor','You can view this album but not add to it. Ask a manager for upload access.');
+  const bucket=env.MEDIA_BUCKET;
+  if(!bucket)throw new RequestError('Uploads unavailable.',503);
+  if(request.headers.get('sec-fetch-site')==='cross-site')throw new RequestError('Choose a photo or video.');
+  const fields=uploadFields(new URL(request.url).searchParams);
+  const size=Number(request.headers.get('content-length'));
+  if(!request.body||!Number.isSafeInteger(size)||size<1)throw new RequestError('Choose a nonempty photo or video.');
+  if(size>maxSimple)throw new RequestError('Files over 90 MB upload in parts. Update ACS and try again.',413);
+  await communityLimit(request,env.DB,identity.userId,'album-upload',400,800);
+  await checkSpace(env,ctx,size);
+  const id=crypto.randomUUID(),key=objectKey(id);
+  await bucket.put(key,request.body,{httpMetadata:{contentType:fields.mime}});
+  const stored=await bucket.head(key);
+  if(!stored||stored.size!==size){await bucket.delete(key).catch(()=>{});throw new RequestError('The upload was incomplete. Try again.');}
+  return json({item:await addItem(env,ctx,identity,access,{...fields,id,key,size})},201);
+}
+
+async function largeUpload(request,env,ctx,identity,access,uploadId,action){
+  requireRole(access,'contributor','You can view this album but not add to it. Ask a manager for upload access.');
+  const {DB:db,MEDIA_BUCKET:bucket}=env,url=new URL(request.url);
+  if(!bucket?.createMultipartUpload)throw new RequestError('Large uploads are unavailable on this deployment.',503);
+  if(!uploadId&&request.method==='POST'){
+    const body=await payload(request);
+    const fields=uploadFields(null,body),size=body.size;
+    if(!Number.isSafeInteger(size)||size<1||size>maxLarge)throw new RequestError('Videos can be up to 2 GB.');
+    await communityLimit(request,db,identity.userId,'album-upload',400,800);
+    const pending=(await db.prepare('SELECT coalesce(sum(size),0) AS bytes FROM shared_album_uploads WHERE expires>?').bind(Date.now()).first()).bytes;
+    await checkSpace(env,ctx,size+pending);
+    const id=crypto.randomUUID(),partSize=Math.max(minPart,Math.ceil(size/10000/MiB)*MiB);
+    const multipart=await bucket.createMultipartUpload(objectKey(id),{httpMetadata:{contentType:fields.mime}});
+    const now=Date.now();
+    try{
+      await db.prepare(`INSERT INTO shared_album_uploads(id,album_id,owner_id,name,mime,size,part_size,upload_id,width,height,taken_at,duration,camera,created_at,expires)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,access.album.id,identity.userId,fields.name,fields.mime,size,partSize,multipart.uploadId,
+        fields.width,fields.height,fields.takenAt,fields.duration,fields.camera,now,now+day).run();
+    }catch(error){await multipart.abort().catch(()=>{});throw error;}
+    return json({id,partSize,size,done:[]},201);
+  }
+  if(!uuid.test(uploadId??''))throw new RequestError('This upload expired or was cancelled. Start it again.',404);
+  const row=await db.prepare('SELECT * FROM shared_album_uploads WHERE id=? AND album_id=? AND owner_id=? AND expires>?')
+    .bind(uploadId,access.album.id,identity.userId,Date.now()).first();
+  if(!row)throw new RequestError('This upload expired or was cancelled. Start it again.',404);
+  const multipart=bucket.resumeMultipartUpload(objectKey(row.id),row.upload_id),total=Math.ceil(row.size/row.part_size);
+  const parts=async()=>(await db.prepare('SELECT part,etag FROM shared_album_upload_parts WHERE upload=? ORDER BY part').bind(row.id).all()).results;
+  if(request.method==='GET'&&!action)return json({id:row.id,size:row.size,partSize:row.part_size,done:(await parts()).map(p=>p.part)});
+  if(request.method==='DELETE'&&!action){
+    await multipart.abort().catch(()=>{});
+    await db.prepare('DELETE FROM shared_album_uploads WHERE id=?').bind(row.id).run();
+    return json({ok:true});
+  }
+  if(request.method==='PUT'&&!action){
+    const part=Number(url.searchParams.get('part'));
+    if(!Number.isInteger(part)||part<1||part>total)throw new RequestError('This upload part could not be found.',404);
+    const size=Math.min(row.part_size,row.size-(part-1)*row.part_size);
+    if(!request.body||request.headers.get('content-length')!==String(size))throw new RequestError('This upload part has the wrong length.');
+    const uploaded=await multipart.uploadPart(part,request.body);
+    await db.batch([
+      db.prepare('INSERT INTO shared_album_upload_parts(upload,part,etag) VALUES(?,?,?) ON CONFLICT(upload,part) DO UPDATE SET etag=excluded.etag').bind(row.id,part,uploaded.etag),
+      db.prepare('UPDATE shared_album_uploads SET expires=? WHERE id=?').bind(Date.now()+day,row.id)]);
+    return json({part});
+  }
+  if(request.method==='POST'&&action==='complete'){
+    const done=await parts();
+    if(done.length!==total||done.some((p,i)=>p.part!==i+1))throw new RequestError('Some parts of this upload are missing. Resume it to send them.',409);
+    await multipart.complete(done.map(p=>({partNumber:p.part,etag:p.etag})));
+    await db.prepare('DELETE FROM shared_album_uploads WHERE id=?').bind(row.id).run();
+    const item=await addItem(env,ctx,identity,access,{id:row.id,key:objectKey(row.id),name:row.name,mime:row.mime,size:row.size,
+      width:row.width,height:row.height,takenAt:row.taken_at,duration:row.duration,camera:row.camera});
+    return json({item},201);
+  }
+  throw new RequestError('Unsupported upload action.',405);
+}
+
+export async function pruneAlbumUploads(env,now=Date.now()){
+  if(!env.MEDIA_BUCKET?.resumeMultipartUpload)return;
+  const {results}=await env.DB.prepare('SELECT id,upload_id FROM shared_album_uploads WHERE expires<=? LIMIT 50').bind(now).all();
+  for(const row of results){
+    await env.MEDIA_BUCKET.resumeMultipartUpload(objectKey(row.id),row.upload_id).abort().catch(()=>{});
+    await env.DB.prepare('DELETE FROM shared_album_uploads WHERE id=? AND expires<=?').bind(row.id,now).run();
+  }
+}
+
+const contentDisposition=(name,mime)=>{
+  const extension={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm'}[mime];
+  const file=extension&&!name.toLowerCase().endsWith('.'+extension)&&!(extension==='jpg'&&/\.jpe?g$/i.test(name))?name+'.'+extension:name;
+  return 'attachment; filename="'+file.replace(/[^\x20-\x7e]|["\\]/g,'_')+'"; filename*=UTF-8\'\''+encodeURIComponent(file);
+};
+
+async function itemRoute(request,env,ctx,identity,access,itemId,action){
+  const {DB:db,MEDIA_BUCKET:bucket}=env;
+  if(!uuid.test(itemId??''))throw new RequestError('Photo not found.',404);
+  const item=await db.prepare('SELECT * FROM shared_album_items WHERE id=? AND album_id=?').bind(itemId,access.album.id).first();
+  if(!item)throw new RequestError('Photo not found.',404);
+  const mine=item.uploader_id===identity.userId,manager=rank[access.role]>=rank.manager;
+  if(['GET','HEAD'].includes(request.method)&&!action){
+    const params=new URL(request.url).searchParams;
+    if(params.get('info')==='1'){
+      const row=await db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id WHERE i.id=?`).bind(item.id).first();
+      return json({item:itemShape(row,identity,manager)});
+    }
+    if(params.get('size')==='thumb'){
+      const key=item.thumb_key??(item.mime.startsWith('image/')?item.object_key:null);
+      const object=key&&await bucket?.get(key);
+      if(!object)throw new RequestError('No preview.',404);
+      return new Response(request.method==='HEAD'?null:object.body,{headers:{'Content-Type':item.thumb_key?'image/jpeg':item.mime,
+        'Cache-Control':'private, max-age=604800','Content-Security-Policy':"default-src 'none'",'X-Content-Type-Options':'nosniff'}});
+    }
+    const object=await bucket?.head(item.object_key);
+    if(!object)throw new RequestError('Photo not found.',404);
+    const response=await serveMediaFile(request,bucket,item.object_key,{mime:item.mime,size:object.size,etag:object.httpEtag},'Photo not found.');
+    if(params.get('download')==='1')response.headers.set('Content-Disposition',contentDisposition(item.name,item.mime));
+    return response;
+  }
+  if(request.method==='PUT'&&action==='thumb'){
+    if(!mine&&!manager)throw new RequestError('Only the person who added this can change its preview.',403);
+    if(request.headers.get('sec-fetch-site')==='cross-site')throw new RequestError('Choose a preview.');
+    const size=Number(request.headers.get('content-length'));
+    if(!Number.isSafeInteger(size)||size<1||size>maxThumb)throw new RequestError('The preview is too large.',413);
+    const bytes=await request.arrayBuffer();
+    if(bytes.byteLength>maxThumb)throw new RequestError('The preview is too large.',413);
+    await validateMediaHeader(new File([bytes],'preview.jpg',{type:'image/jpeg'}));
+    const key=thumbKey(item.id);
+    await bucket.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'}});
+    try{
+      const result=await db.prepare('UPDATE shared_album_items SET thumb_key=? WHERE id=?').bind(key,item.id).run();
+      if(!result.meta.changes)throw new RequestError('Photo not found.',404);
+    }catch(error){await bucket.delete(key).catch(()=>{});throw error;}
+    ctx?.waitUntil?.(drainMediaDeletions(env));
+    return json({ok:true});
+  }
+  if(request.method==='PUT'&&!action){
+    if(!mine&&!manager)throw new RequestError('Only the person who added this or an album manager can change it.',403);
+    const body=await payload(request);
+    const caption=short(body.caption,500);
+    await db.prepare('UPDATE shared_album_items SET caption=? WHERE id=?').bind(caption,item.id).run();
+    return json({caption});
+  }
+  if(request.method==='DELETE'&&!action){
+    if(!mine&&!manager)throw new RequestError('Only the person who added this or an album manager can remove it.',403);
+    await db.batch([db.prepare('UPDATE shared_albums SET cover_item_id=NULL WHERE id=? AND cover_item_id=?').bind(access.album.id,item.id),
+      db.prepare('DELETE FROM shared_album_items WHERE id=?').bind(item.id)]);
+    ctx?.waitUntil?.(drainMediaDeletions(env));
+    return json({ok:true});
+  }
+  throw new RequestError('Invalid method.',405);
+}
+
+async function removeMany(request,env,ctx,identity,access){
+  const body=await payload(request,40000);
+  if(!Array.isArray(body.ids)||!body.ids.length||body.ids.length>500||body.ids.some(id=>!uuid.test(id??'')))throw new RequestError('Choose up to 500 items to remove.');
+  const db=env.DB,manager=rank[access.role]>=rank.manager;
+  const result=await db.batch([
+    db.prepare('UPDATE shared_albums SET cover_item_id=NULL WHERE id=? AND cover_item_id IN (SELECT value FROM json_each(?))').bind(access.album.id,JSON.stringify(body.ids)),
+    db.prepare(`DELETE FROM shared_album_items WHERE album_id=? AND id IN (SELECT value FROM json_each(?)) AND (?=1 OR uploader_id=?)`)
+      .bind(access.album.id,JSON.stringify(body.ids),Number(manager),identity.userId)]);
+  ctx?.waitUntil?.(drainMediaDeletions(env));
+  return json({removed:result[1].meta.changes});
+}
+
+// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb]]|/uploads[/<upload>[/complete]]]]
+export async function sharedAlbums(request,env,ctx,identity){
+  const [, , ,id,section,sub,action]=new URL(request.url).pathname.split('/');
+  const db=env.DB,method=request.method;
+  if(!id){
+    if(method==='GET')return listAlbums(db,identity);
+    if(method==='POST')return createAlbum(request,db,identity);
+    throw new RequestError('Invalid method.',405);
+  }
+  const access=await albumAccess(db,identity,id);
+  if(!section){
+    if(method==='GET')return albumDetail(request,db,identity,access);
+    if(method==='PUT')return updateAlbum(request,db,identity,access);
+    if(method==='DELETE'){
+      requireRole(access,'owner','Only the album owner or an administrator can delete the album.');
+      await db.prepare('DELETE FROM shared_albums WHERE id=?').bind(id).run();
+      ctx?.waitUntil?.(drainMediaDeletions(env));
+      return json({ok:true});
+    }
+    throw new RequestError('Invalid method.',405);
+  }
+  if(section==='people'){
+    if(method==='GET'){
+      requireRole(access,'manager','Only album managers can choose who has access.');
+      const params=new URL(request.url).searchParams;
+      if(params.has('groups')){
+        const {results}=await db.prepare(`SELECT g.id,g.title,(SELECT count(*) FROM members x WHERE x.group_id=g.id) AS size FROM groups g
+          WHERE ?=1 OR EXISTS(SELECT 1 FROM members m WHERE m.group_id=g.id AND m.user_id=?) ORDER BY g.title COLLATE NOCASE LIMIT 200`)
+          .bind(Number(Boolean(identity.admin)),identity.userId).all();
+        return json({groups:results});
+      }
+      return json({people:await findPeople(db,identity,params.get('q'))});
+    }
+    if(method==='PUT')return changePeople(request,env,ctx,identity,access);
+    throw new RequestError('Invalid method.',405);
+  }
+  if(section==='remove'&&method==='POST')return removeMany(request,env,ctx,identity,access);
+  if(section==='items'){
+    if(!sub&&method==='POST')return simpleUpload(request,env,ctx,identity,access);
+    return itemRoute(request,env,ctx,identity,access,sub,action);
+  }
+  if(section==='uploads')return largeUpload(request,env,ctx,identity,access,sub,action);
+  missing();
+}

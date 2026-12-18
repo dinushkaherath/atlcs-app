@@ -1,0 +1,134 @@
+import {RequestError} from './common.js';
+import {json} from './http.js';
+
+// Imports from Google Drive links that are shared as "Anyone with the link". Private items would need
+// each person to connect their Google account, so they are refused with a note on how to share them.
+export const maxGoogleFile=200_000_000;
+// Photos and videos larger than this stay in Google Drive: the import makes a Library link to them instead.
+export const maxGoogleMedia=25_000_000;
+const media=/\.(jpe?g|png|gif|webp|heic|heif|avif|tiff?|bmp|raw|cr2|nef|arw|dng|mp4|m4v|mov|avi|mkv|webm|wmv|mpe?g|3gp|mts|m2ts)$/i;
+const id='([A-Za-z0-9_-]{10,})';
+const hosts=/^(?:docs|drive)\.google\.com$|^drive\.usercontent\.google\.com$|^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googleusercontent\.com$/i;
+// What each kind of Google file is exported as.
+const exports={
+  document:{path:'document',query:'export?format=docx',ext:'.docx'},
+  spreadsheet:{path:'spreadsheets',query:'export?format=xlsx',ext:'.xlsx'},
+  presentation:{path:'presentation',query:'export/pptx',ext:'.pptx'},
+  drawing:{path:'drawings',query:'export/png',ext:'.png'}
+};
+const types={document:'document',spreadsheets:'spreadsheet',presentation:'presentation',drawings:'drawing',forms:'form'};
+const notShared='Google would not share it. In Google Drive, set General access to “Anyone with the link”, then try again.';
+
+// Reads a Drive, Docs, Sheets, Slides or Drawings link. Returns {type,id,key} or null.
+export function googleLink(value){
+  let url;
+  try{url=new URL(String(value).trim());}catch{return null;}
+  if(url.protocol!=='https:'||!/^(?:docs|drive)\.google\.com$|^drive\.usercontent\.google\.com$/i.test(url.hostname))return null;
+  const key=url.searchParams.get('resourcekey')||'';
+  let match=url.pathname.match(new RegExp('/(document|spreadsheets|presentation|drawings|forms)/(?:u/\\d+/)?d/'+id));
+  if(match)return {type:types[match[1]],id:match[2],key};
+  match=url.pathname.match(new RegExp('/folders/'+id));
+  if(match)return {type:'folder',id:match[1],key};
+  match=url.pathname.match(new RegExp('/file/(?:u/\\d+/)?d/'+id));
+  if(match)return {type:'file',id:match[1],key};
+  const query=url.searchParams.get('id');
+  if(/^\/(?:open|uc|download)$/.test(url.pathname)&&query&&new RegExp('^'+id+'$').test(query))return {type:'file',id:query,key};
+  return null;
+}
+export const linkFor=({type,id,key})=>{
+  const suffix=key?'?resourcekey='+encodeURIComponent(key):'';
+  if(type==='folder')return 'https://drive.google.com/drive/folders/'+id+suffix;
+  if(type==='file')return 'https://drive.google.com/file/d/'+id+'/view'+suffix;
+  return 'https://docs.google.com/'+(exports[type]?.path??'forms')+'/d/'+id+'/edit'+suffix;
+};
+
+const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
+const decode=text=>text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,(all,code)=>code[0]==='#'
+  ?String.fromCodePoint(code[1].toLowerCase()==='x'?parseInt(code.slice(2),16):Number(code.slice(1)))
+  :entities[code.toLowerCase()]??all);
+
+// Google's embeddable folder view lists a shared folder's items without an API key.
+export function parseFolder(html){
+  const title=decode(html.match(/<title>([^<]*)<\/title>/i)?.[1]??'').trim();
+  const items=[];
+  for(const part of html.split(/class="flip-entry"/).slice(1)){
+    const href=decode(part.match(/href="([^"]+)"/)?.[1]??'');
+    const name=decode(part.match(/class="flip-entry-title">([^<]*)</)?.[1]??'').trim();
+    const link=googleLink(href);
+    if(link&&name)items.push({name,type:link.type,link:linkFor(link)});
+  }
+  return {name:title,items};
+}
+
+// Follows Google's redirects by hand so a request never leaves Google's hosts.
+async function fetchGoogle(href,fetcher,accept){
+  let url=new URL(href);
+  for(let hops=0;hops<6;hops++){
+    if(url.protocol!=='https:'||url.username||url.password||url.port||!hosts.test(url.hostname))throw new RequestError(notShared,403);
+    let response;
+    try{response=await fetcher(url.href,{redirect:'manual',headers:{accept},signal:AbortSignal.timeout(60000)});}
+    catch{throw new RequestError('Google Drive could not be reached. Try again.',502);}
+    const next=response.status>=300&&response.status<400&&response.headers.get('location');
+    if(next){response.body?.cancel();url=new URL(next,url);continue;}
+    if(!response.ok){response.body?.cancel();throw new RequestError(response.status===404||response.status===401||response.status===403?notShared:'Google Drive could not provide it. Try again.',response.status===429?429:403);}
+    return response;
+  }
+  throw new RequestError(notShared,403);
+}
+
+function fileName(header){
+  const star=header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if(star)try{return decodeURIComponent(star[1].trim());}catch{}
+  return header.match(/filename\s*=\s*"([^"]*)"/i)?.[1]??header.match(/filename\s*=\s*([^;]+)/i)?.[1]?.trim()??'';
+}
+const clean=name=>name.normalize('NFC').replace(/[\x00-\x1f\x7f/\\]/g,' ').replace(/\s+/g,' ').trim().slice(0,170);
+
+async function download(link,fetcher){
+  const keyed=link.key?'&resourcekey='+encodeURIComponent(link.key):'';
+  if(link.type==='form')throw new RequestError('Google Forms cannot be copied out of Google. Make a new form in the Library instead.');
+  if(link.type==='folder')throw new RequestError('Choose a file, not a folder.');
+  const format=exports[link.type];
+  const href=format
+    ?'https://docs.google.com/'+format.path+'/d/'+link.id+'/'+format.query+keyed
+    :'https://drive.usercontent.google.com/download?id='+link.id+'&export=download&confirm=t'+keyed;
+  const response=await fetchGoogle(href,fetcher,'*/*');
+  const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  // A web page in place of a file means Google asked for a sign-in or showed a warning.
+  if(type==='text/html'){response.body?.cancel();throw new RequestError(notShared,403);}
+  const length=Number(response.headers.get('content-length'));
+  let name=clean(fileName(response.headers.get('content-disposition')||''))||'Google file';
+  if(format&&!name.toLowerCase().endsWith(format.ext))name+=format.ext;
+  // A large photo or video is linked rather than copied, so it opens from Google Drive.
+  if(!format&&length>maxGoogleMedia&&(/^(image|video)\//.test(type)||media.test(name))){
+    response.body?.cancel();
+    return new Response(JSON.stringify({link:linkFor(link),name,size:length}),{headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Google-Link':'1'}});
+  }
+  if(length>maxGoogleFile){response.body?.cancel();throw new RequestError('Files from Google must be at most 200 MB here. Download it and upload it instead.',413);}
+  let size=0;
+  const limit=new TransformStream({transform(part,controller){
+    size+=part.byteLength;
+    if(size>maxGoogleFile)controller.error(new Error('Too large'));else controller.enqueue(part);
+  }});
+  const headers={'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-File-Name':encodeURIComponent(name)};
+  if(length)headers['Content-Length']=String(length);
+  return new Response(response.body?.pipeThrough(limit)??null,{headers});
+}
+
+// GET ?google=<link> describes the item (a folder lists its items one level down).
+// GET ?google=<link>&download=1 returns the file's bytes, with Google files exported to Office formats.
+// For a photo or video over 25 MB it returns {link,name,size} with X-Google-Link: 1 instead.
+export async function googleImport(request,identity,fetcher=fetch){
+  if(!identity.email)throw new RequestError('Sign in to import from Google Drive.',401);
+  const url=new URL(request.url),link=googleLink(url.searchParams.get('google'));
+  if(!link)throw new RequestError('Paste a link to a Google Drive file or folder, or to a Google Doc, Sheet or Slides presentation.');
+  if(url.searchParams.has('download'))return download(link,fetcher);
+  if(link.type==='folder'){
+    const keyed=link.key?'&resourcekey='+encodeURIComponent(link.key):'';
+    const response=await fetchGoogle('https://drive.google.com/embeddedfolderview?id='+link.id+keyed,fetcher,'text/html');
+    const html=await response.text();
+    if(!/flip-entry|folder-view|<title>/i.test(html))throw new RequestError(notShared,403);
+    const folder=parseFolder(html);
+    return json({type:'folder',name:clean(folder.name)||'Google Drive folder',link:linkFor(link),items:folder.items.map(item=>({...item,name:clean(item.name)}))});
+  }
+  return json({type:link.type,link:linkFor(link)});
+}

@@ -1,0 +1,31 @@
+{
+  "name": "atlcs-student-hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:sites": "node scripts/build-sites.mjs",
+    "preview": "node --env-file-if-exists=.env scripts/preview.mjs",
+    "dev": "node --env-file-if-exists=.env scripts/preview.mjs",
+    "build": "npm run build:sites",
+    "test": "node --test tests/*.test.mjs",
+    "lint": "node scripts/check.mjs",
+    "backup": "node scripts/backup.mjs backup",
+    "restore": "node scripts/backup.mjs restore",
+    "deploy": "node scripts/deploy.mjs",
+    "backup:production": "node --env-file-if-exists=.env scripts/backup-production.mjs",
+    "backup:verify": "node scripts/verify-production-backup.mjs",
+    "backup:encrypt": "node --env-file-if-exists=.env scripts/backup-secure.mjs encrypt",
+    "backup:decrypt": "node --env-file-if-exists=.env scripts/backup-secure.mjs decrypt",
+    "backup:drill": "node --env-file-if-exists=.env scripts/backup-secure.mjs drill",
+    "backup:auto": "node --env-file-if-exists=.env scripts/backup-automated.mjs",
+    "media:backup": "node --env-file-if-exists=.env scripts/r2-media.mjs backup",
+    "media:verify": "node --env-file-if-exists=.env scripts/r2-media.mjs verify",
+    "media:restore": "node --env-file-if-exists=.env scripts/r2-media.mjs restore",
+    "backup:combined": "node --env-file-if-exists=.env scripts/backup-combined.mjs backup",
+    "backup:combined:verify": "node --env-file-if-exists=.env scripts/backup-combined.mjs verify",
+    "benchmark": "node scripts/benchmark.mjs",
+    "release:check": "npm run lint && npm test && npm run build && node scripts/release-check.mjs",
+    "backup:combined:drill": "node --env-file-if-exists=.env scripts/backup-combined.mjs drill"
+  },
+  "version": "3.0.0-rc.34"
+}

@@ -1,0 +1,24 @@
+"""Mobile Giving acceptance against the isolated Stripe sandbox preview only."""
+import json, os, uuid
+from playwright.sync_api import sync_playwright, expect
+
+base=os.environ.get('ATLCS_TEST_URL','http://127.0.0.1:4189').rstrip('/')
+assert base.startswith('http://127.0.0.1:'),'Use an isolated local sandbox preview.'
+pilot=json.load(open(os.environ.get('ATLCS_TEST_ADMIN_COOKIE_FILE','.preview/payments/pilot.json')))
+engine=os.environ.get('ATLCS_TEST_ENGINE','chromium')
+with sync_playwright() as w:
+    browser=w.chromium.launch(channel='chrome',headless=True) if engine=='chromium' else w.webkit.launch()
+    def context(cookies=None):
+        ctx=browser.new_context(viewport={'width':390,'height':844})
+        ctx.add_init_script("localStorage.setItem('atlcs:welcome-guide-seen','1');localStorage.setItem('atlcs:browser-setup-opt-out','1')")
+        if cookies:ctx.add_cookies(cookies)
+        return ctx
+    guest=context();page=guest.new_page();page.goto(base+'/#more',wait_until='domcontentloaded');page.get_by_role('link',name='Giving',exact=False).first.click();expect(page.get_by_role('heading',name='Giving',exact=True)).to_be_visible();expect(page.get_by_label('Monthly',exact=True)).to_be_disabled();expect(page.get_by_text('You can give once as a guest.',exact=False)).to_be_visible()
+    page.get_by_role('button',name='$10.00',exact=True).click();expect(page.get_by_label('Amount (USD)')).to_have_value('10.00');page.get_by_role('button',name='Review test gift').click();expect(page.get_by_text('Open Stripe sandbox checkout for $10.00 one time',exact=False)).to_be_visible()
+    page.route('https://checkout.stripe.com/**',lambda route: route.fulfill(status=200,content_type='text/html',body='Sandbox checkout opened'))
+    page.get_by_role('button',name='Open test checkout').click();expect(page.locator('body')).to_contain_text('Sandbox checkout opened',timeout=15000);page.goto(base+'/#giving/history',wait_until='domcontentloaded');expect(page.get_by_text('$10.00 · One-time · pending',exact=True).first).to_be_visible(timeout=15000);page.get_by_role('button',name='Cancel checkout').click();page.get_by_role('button',name='Cancel checkout',exact=True).last.click();expect(page.get_by_text('No pending or active monthly gifts.')).to_be_visible()
+    donor_api=w.request.new_context(base_url=base);r=donor_api.post('/api/auth/register',data={'email':uuid.uuid4().hex+'@example.test','password':'Fixture-'+uuid.uuid4().hex,'name':'Giving fixture donor'});assert r.status==201,r.text()
+    donor=context(donor_api.storage_state()['cookies']);dp=donor.new_page();dp.goto(base+'/#giving',wait_until='domcontentloaded');dp.get_by_label('Monthly',exact=True).check();dp.get_by_role('button',name='$25.00',exact=True).click();dp.get_by_role('button',name='Review test gift').click();expect(dp.get_by_text('Open Stripe sandbox checkout for $25.00 every month',exact=False)).to_be_visible();dp.route('https://checkout.stripe.com/**',lambda route:route.fulfill(status=200,content_type='text/html',body='Sandbox subscription checkout opened'));dp.get_by_role('button',name='Open test checkout').click();expect(dp.locator('body')).to_contain_text('Sandbox subscription checkout opened',timeout=15000);dp.goto(base+'/#giving/history',wait_until='domcontentloaded');expect(dp.get_by_text('$25.00 · Monthly · pending')).to_be_visible();dp.get_by_role('button',name='Cancel checkout').click();dp.get_by_role('button',name='Cancel checkout',exact=True).last.click();expect(dp.get_by_text('No pending or active monthly gifts.')).to_be_visible();dp.goto(base+'/#profile',wait_until='domcontentloaded');expect(dp.get_by_role('link',name='Giving history',exact=False)).to_be_visible()
+    admin=context([{'name':x.split('=',1)[0],'value':x.split('=',1)[1],'url':base} for x in pilot['cookie'].split('; ')]);ap=admin.new_page();ap.goto(base+'/#giving/manage',wait_until='domcontentloaded');expect(ap.get_by_role('heading',name='Giving management')).to_be_visible();ap.get_by_role('button',name='Add fund',exact=True).click();title='Sandbox fixture '+uuid.uuid4().hex[:6];ap.get_by_label('Fund name').fill(title);ap.get_by_label('Description').fill('Browser fixture only');ap.get_by_role('button',name='Add fund',exact=True).last.click();card=ap.locator('article').filter(has=ap.get_by_role('heading',name=title,exact=True));expect(card).to_be_visible();card.get_by_role('button',name='Edit fund').click();ap.get_by_label('Available for giving').uncheck();ap.get_by_role('button',name='Save fund').click();expect(card.get_by_text('Hidden',exact=True)).to_be_visible();expect(ap.get_by_role('button',name='Export giving records CSV')).to_be_visible()
+    print('Mobile '+engine+': guest one-time and monthly checkout, cancellation, profile history, private admin funds and export passed.')
+    browser.close()

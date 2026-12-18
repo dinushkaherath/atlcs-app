@@ -1,0 +1,165 @@
+import {createUniver,LocaleType,mergeLocales} from '@univerjs/presets';
+import {UniverSheetsCorePreset} from '@univerjs/preset-sheets-core';
+import {UniverSheetsFilterPreset} from '@univerjs/preset-sheets-filter';
+import {UniverSheetsSortPreset} from '@univerjs/preset-sheets-sort';
+import core from '@univerjs/preset-sheets-core/locales/en-US';
+import filter from '@univerjs/preset-sheets-filter/locales/en-US';
+import sort from '@univerjs/preset-sheets-sort/locales/en-US';
+import '@univerjs/preset-sheets-core/lib/index.css';
+import '@univerjs/preset-sheets-filter/lib/index.css';
+import '@univerjs/preset-sheets-sort/lib/index.css';
+export function create(container){
+ return createUniver({locale:LocaleType.EN_US,locales:{[LocaleType.EN_US]:mergeLocales(core,filter,sort)},presets:[
+ UniverSheetsCorePreset({container,footer:{sheetBar:true,statisticBar:false,menus:false,zoomSlider:false},disableAutoFocus:false}),UniverSheetsFilterPreset(),UniverSheetsSortPreset()]});
+}
+
+// Normalize user cells into the existing ACS row model. Keep formatting separate
+// so simultaneous edits of different cells still merge by row and column.
+function input(value){
+  if(value.startsWith('='))return {f:value};
+  if(value!==''&&Number.isFinite(Number(value))&&String(Number(value))===value)return {v:Number(value),t:2};
+  return {v:value,t:1};
+}
+// The first sheet keeps the original `rows` and `grid`, so older readers still see it. Others are in `sheets`.
+export const W=52,H=1000;
+const sheetData=(id,name,rows,grid={})=>{
+  const cellData={};
+  rows.forEach((line,r)=>line.forEach((value,c)=>{
+    const s=grid.format?.[r]?.[c];
+    if(value||s!=null)(cellData[r]??={})[c]={...input(value),s};
+  }));
+  return {id,name,rowCount:H,columnCount:W,cellData,columnData:grid.columns||{},rowData:grid.heights||{},mergeData:grid.merges||[],freeze:grid.freeze};
+};
+function mount(content,editable,changed,select){
+  const {univer,univerAPI:api}=create(document.querySelector('#book'));
+  const ready=new Promise(resolve=>{
+    const timer=setTimeout(resolve,4000);
+    api.addEvent(api.Event.LifeCycleChanged,({stage})=>{
+      if(stage>=2){clearTimeout(timer);requestAnimationFrame(()=>requestAnimationFrame(resolve));}
+    });
+  });
+  const {rows,grid={}}=content,extra=content.sheets??[];
+  const sheets={main:sheetData('main',content.sheet||'Sheet 1',rows,grid)};
+  for(const tab of extra)sheets[tab.id]=sheetData(tab.id,tab.name,tab.rows,tab.grid);
+  // Styles are shared by every sheet in a workbook.
+  const styles=Object.assign({},...extra.map(tab=>tab.grid?.styles||{}),grid.styles||{});
+  const book=api.createWorkbook({id:'acs',name:'Team Library',sheetOrder:['main',...extra.map(tab=>tab.id)],sheets,styles,
+    resources:[...(grid.filters||[])]});
+  const sheetIndex=()=>book.getSheets().findIndex(tab=>tab.getSheetId()===book.getActiveSheet().getSheetId());
+  if(!editable)book.setEditable(false);
+  let updating=false,marks=[],dirty=false,range,peersNow=[],leaderNow=null;
+  // A new tab is named like the first one, "Sheet 2", rather than Univer's "Sheet1".
+  const created=api.addEvent(api.Event.SheetCreated,({worksheet})=>{
+    if(updating||!/^Sheet\d+$/.test(worksheet.getSheetName()))return;
+    const names=new Set(book.getSheets().map(tab=>tab.getSheetName()));
+    let n=2;while(names.has('Sheet '+n))n++;
+    worksheet.setName('Sheet '+n);
+  });
+  const selection=api.addEvent(api.Event.SelectionChanged,event=>{
+    range=event.selections[0];
+    if(range)select({field:'cell',index:sheetIndex(),start:range.startRow*W+range.startColumn,end:range.endRow*W+range.endColumn});
+  });
+  const listener=book.onCommandExecuted(command=>{
+    if(command.id==='sheet.operation.set-worksheet-active'){paint();return;}
+    if(editable&&!updating&&command.type===2&&!/formula-calculation|set-formula-calculation-result|set-formula-data|set-formula-dependency/.test(command.id)){
+      dirty=true;changed();
+    }
+  });
+  function read(s){
+    const format={},cells=[];
+    let height=1,width=1;
+    for(const [r,line] of Object.entries(s.cellData||{})){
+      for(const [c,cell] of Object.entries(line)){
+        if(!cell)continue;
+        const value=String(cell.f??cell.v??cell.p?.body?.dataStream?.trimEnd()??'');
+        if(!value&&cell.s==null)continue;
+        if(+r>=H||+c>=W||value.length>4000)throw new Error('Keep data within A1:AZ1000 and 4,000 characters per cell.');
+        if(cell.s!=null)(format[r]??={})[c]=cell.s;
+        height=Math.max(height,+r+1);width=Math.max(width,+c+1);cells.push([r,c,value]);
+      }
+    }
+    return {format,cells,height,width};
+  }
+  function snapshot(){
+    const data=book.save(),order=data.sheetOrder;
+    if(order.length>20)throw new Error('A spreadsheet can have up to 20 sheets.');
+    const tabs=order.map((id,i)=>{
+      const s=data.sheets[id],{format,cells,height,width}=read(s);
+      // Keep the first sheet at least as large as it was, so a cleared cell is saved as empty.
+      const h=i===0?Math.max(height,rows.length):Math.max(height,10),w=i===0?Math.max(width,rows[0].length):Math.max(width,6);
+      const values=Array.from({length:h},()=>Array(w).fill(''));
+      for(const [r,c,value] of cells)values[r][c]=value;
+      return {id:i===0?'main':id,name:String(s.name||'Sheet '+(i+1)).slice(0,60),rows:values,grid:{format,styles:data.styles,columns:s.columnData,heights:s.rowData,merges:s.mergeData,freeze:s.freeze,
+        filters:i===0?(data.resources||[]).filter(res=>res.name==='SHEET_FILTER_PLUGIN'):[]}};
+    });
+    dirty=false;
+    const [first,...rest]=tabs;
+    // Only the first sheet carries the shared styles.
+    for(const tab of rest)tab.grid.styles={};
+    return {rows:first.rows,grid:first.grid,...(first.name!=='Sheet 1'?{sheet:first.name}:{}),...(rest.length?{sheets:rest}:{})};
+  }
+  function paint(){
+    marks.forEach(m=>m.dispose());marks=[];
+    const current=sheetIndex(),tab=book.getActiveSheet();
+    for(const peer of peersNow){
+      if((peer.index??0)!==current)continue;
+      const a=peer.start,b=peer.end,r=Math.floor(a/W),c=a%W,y=Math.floor(b/W),x=b%W;
+      if(peer.session===leaderNow)tab.scrollToCell(y,x);
+      const rect=tab.getRange(Math.min(r,y),Math.min(c,x),Math.abs(r-y)+1,Math.abs(c-x)+1);
+      marks.push(rect.highlight({stroke:peer.color,fill:peer.color+'26',strokeWidth:2}));
+    }
+  }
+  const layout=value=>JSON.stringify([value.grid,value.sheet,(value.sheets??[]).map(tab=>[tab.id,tab.name,tab.grid])]);
+  return {
+    ready,
+    flush:()=>dirty?snapshot():null,
+    finish:async()=>{if(book.isCellEditing())await book.endEditingAsync(true);},
+    // The first sheet's calculated values, for CSV and Excel copies.
+    values:(h,w)=>book.getSheets()[0].getRange(0,0,h,w).getValues().map(line=>line.map(v=>String(v??''))),
+    // Every sheet's calculated values.
+    allValues:()=>book.getSheets().map((tab,i)=>{
+      const source=i===0?rows:(content.sheets?.[i-1]?.rows??[['']]);
+      const h=Math.max(1,source.length),w=Math.max(1,source[0]?.length??1);
+      return {name:tab.getSheetName(),values:tab.getRange(0,0,h,w).getValues().map(line=>line.map(v=>String(v??'')))};
+    }),
+    editing:()=>book.isCellEditing(),
+    // The range a chart would use: the selected cells, or the sheet's filled block when one cell is selected.
+    chartRange(){
+      let r=range;
+      if(!r||r.startRow===r.endRow&&r.startColumn===r.endColumn){
+        const tab=book.getActiveSheet(),values=tab.getRange(0,0,H,W).getValues();
+        let r2=0,c2=0;
+        values.forEach((line,i)=>line.forEach((v,j)=>{if(v!==null&&v!==undefined&&String(v)!==''){r2=Math.max(r2,i);c2=Math.max(c2,j);}}));
+        r={startRow:0,startColumn:0,endRow:r2,endColumn:c2};
+      }
+      return {sheet:sheetIndex(),r1:r.startRow,c1:r.startColumn,r2:Math.min(r.endRow,r.startRow+199),c2:Math.min(r.endColumn,r.startColumn+11)};
+    },
+    // Calculated values of a saved range, or null when that sheet is gone.
+    read({sheet,r1,c1,r2,c2}){
+      const tab=book.getSheets()[sheet];
+      return tab?tab.getRange(r1,c1,r2-r1+1,c2-c1+1).getValues().map(line=>line.map(v=>String(v??''))):null;
+    },
+    sheetNames:()=>book.getSheets().map(tab=>tab.getSheetName()),
+    update(previous,next){
+      if(layout(previous)!==layout(next))return false;
+      updating=true;
+      try{
+        const pairs=[[previous.rows,next.rows],...(next.sheets??[]).map((tab,i)=>[previous.sheets[i].rows,tab.rows])];
+        book.getSheets().forEach((tab,i)=>{
+          const [before,after]=pairs[i]??[[],[]],edits={};
+          for(let r=0;r<Math.max(before.length,after.length);r++){
+            for(let c=0;c<W;c++){
+              const v=after[r]?.[c]??'';
+              if((before[r]?.[c]??'')!==v)(edits[r]??={})[c]={v:null,f:null,...input(v)};
+            }
+          }
+          if(Object.keys(edits).length)tab.getRange(0,0,H,W).setValues(edits);
+        });
+        return true;
+      }finally{updating=false;}
+    },
+    highlight(peers,leader){peersNow=peers;leaderNow=leader;paint();},
+    destroy(){created.dispose();selection.dispose();listener.dispose();univer.dispose();}
+  };
+}
+window.frameElement?.startBook?.(mount);

@@ -1,0 +1,5 @@
+CREATE TABLE group_pictures (
+  group_id TEXT PRIMARY KEY NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL,
+  photo TEXT NOT NULL
+);

@@ -1,0 +1,21 @@
+CREATE TABLE finance_budget_lines (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('expense','offset')),
+  area TEXT NOT NULL,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  account_code TEXT NOT NULL DEFAULT '',
+  period TEXT NOT NULL DEFAULT '',
+  quarter INTEGER CHECK(quarter BETWEEN 1 AND 4),
+  unit_cents INTEGER CHECK(unit_cents >= 0),
+  quantity INTEGER CHECK(quantity >= 0),
+  amount_cents INTEGER NOT NULL CHECK(amount_cents >= 0),
+  notes TEXT NOT NULL DEFAULT '',
+  source_url TEXT UNIQUE,
+  project_ids TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(project_ids) AND json_type(project_ids)='array'),
+  event_ids TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(event_ids) AND json_type(event_ids)='array'),
+  archived_at INTEGER,
+  revision INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT REFERENCES accounts(user_id) ON DELETE SET NULL,
+  updated_at INTEGER NOT NULL
+);

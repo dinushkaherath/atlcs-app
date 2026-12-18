@@ -1,0 +1,665 @@
+import {api,sendUploadPart} from '../api.js';
+import {esc,heading,empty,linkButton,icon,iconButton,notice,confirmAction,showDialog,openShareLink,addFieldClear,initialProfile} from '../ui.js';
+import {jsonRequest,protectInput,protectDialog} from './forms.js';
+import {openAlbumViewer,sizeLabel,durationLabel,dayFormat} from './album-viewer.js';
+import {cancelUploads,follow,startUpload} from './uploads.js';
+
+// Each album's uploads outlive its page: leaving asks to continue in the background or cancel, and coming back shows the same queue.
+const albumUploads=new Map();
+
+// Shared albums: staff create an album and choose who can view, add or manage it. Members upload
+// original photos and videos; a small preview is made on the uploader's device for the grid.
+const accept='image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm';
+const types=accept.split(',');
+const roleNames={viewer:'Can view',contributor:'Can add photos',manager:'Manager',owner:'Owner'};
+const roleNotes={viewer:'Can view and download',contributor:'Can also add photos and videos and remove their own',manager:'Can also change the album, remove anything and choose who has access'};
+const audienceNames={members:'Only people added to the album',community:'Everyone with ACS community access'};
+const base=id=>'albums/'+id;
+const itemURL=(album,item,query='')=>'/api/albums/'+album+'/items/'+item+query;
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+export function renderAlbums(view,part=''){
+  const [id,item]=part.split('/');
+  if(!initialProfile?.email){
+    view.innerHTML=heading('Shared albums')+empty('Sign in to see the albums shared with you.',linkButton('Open Profile','#profile','primary','profile'));
+    return;
+  }
+  return id?albumPage(view,id,item):albumList(view);
+}
+
+function dialogShell(title,body,{className='action-dialog'}={}){
+  const dialog=document.createElement('dialog');
+  dialog.className=className;
+  dialog.innerHTML='<h2>'+esc(title)+'</h2>'+body;
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  return dialog;
+}
+
+async function albumList(view){
+  view.classList.add('gallery-page');
+  view.innerHTML='<header class="gallery-header"><div class="gallery-title"><a href="#more" class="icon-button compact-action" aria-label="Back to More" title="Back to More">'+icon('back')+'</a>'+heading('Shared albums')+'</div><div class="gallery-heading-actions" data-create></div></header>'+
+    '<p class="muted gallery-status" role="status">Loading albums…</p><div class="album-list" data-albums></div>';
+  const status=view.querySelector('[role=status]'),list=view.querySelector('[data-albums]');
+  let data;
+  try{data=await api('albums');}
+  catch(error){status.textContent=error.message;return;}
+  if(!view.isConnected)return;
+  if(data.canCreate){
+    view.querySelector('[data-create]').innerHTML='<button type="button" class="button primary gallery-contribute">'+icon('plus')+'<span>New album</span></button>';
+    view.querySelector('[data-create] button').onclick=event=>createAlbum(view,event.currentTarget);
+  }
+  status.textContent='';
+  if(!data.albums.length){
+    status.classList.add('gallery-empty');
+    status.textContent=data.canCreate?'No albums yet. Create one, then add the people who can upload to it.':'No albums have been shared with you yet. When someone on staff adds you to an album, it appears here.';
+    return;
+  }
+  list.innerHTML=data.albums.map(album=>{
+    const cover=album.cover?'<img loading="lazy" decoding="async" alt="" src="'+esc(itemURL(album.id,album.cover.id,'?size=thumb'))+'">':'<span class="album-cover-empty">'+icon('photo')+'</span>';
+    const details=[album.items+' '+(album.items===1?'item':'items'),album.audience==='community'?'Community':'',album.canUpload?'You can add':'View only'].filter(Boolean);
+    return '<a class="album-card" href="#albums/'+esc(album.id)+'"><span class="album-cover">'+cover+'</span><span class="album-card-text"><strong>'+esc(album.title)+'</strong><small>'+esc(details.join(' · '))+'</small>'+(album.ownerName?'<small class="muted">By '+esc(album.ownerName)+'</small>':'')+'</span></a>';
+  }).join('');
+  for(const image of list.querySelectorAll('img'))image.onerror=()=>image.replaceWith(Object.assign(document.createElement('span'),{className:'album-cover-empty',innerHTML:icon('photo')}));
+}
+
+function albumForm(album={}){
+  return '<form class="stack" method="dialog"><label class="field">Album name<input name="title" maxlength="120" required value="'+esc(album.title??'')+'" placeholder="Fall retreat 2026"></label>'+
+    '<label class="field">Description (optional)<textarea name="description" rows="3" maxlength="1000">'+esc(album.description??'')+'</textarea></label>'+
+    '<fieldset class="stack album-audience"><legend>Who can view</legend>'+Object.entries(audienceNames).map(([value,label])=>
+      '<label class="check-label"><input type="radio" name="audience" value="'+value+'" '+((album.audience??'members')===value?'checked':'')+'>'+esc(label)+'</label>').join('')+
+    '<small class="muted">Only people you add as able to add photos (or managers) can upload, whichever you choose.</small></fieldset>'+
+    '<p role="status" class="muted"></p><div class="form-actions"><button type="button" class="button outline" data-cancel>Cancel</button><button type="submit" class="button primary">'+(album.id?'Save':'Create album')+'</button></div></form>';
+}
+
+function createAlbum(view,opener){
+  const dialog=dialogShell('New shared album',albumForm());
+  const form=dialog.querySelector('form'),guard=protectInput(form),status=form.querySelector('[role=status]'),save=form.querySelector('[type=submit]');
+  protectDialog(dialog,guard,{closeButton:form.querySelector('[data-cancel]')});
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(save.disabled)return;
+    save.disabled=true;status.textContent='Creating…';
+    try{
+      const values=Object.fromEntries(new FormData(form));
+      const {id}=await api('albums',jsonRequest('POST',values));
+      guard.saved();dialog.close();
+      sessionStorage.setItem('acs-album-new',id);
+      location.hash='#albums/'+id;
+    }catch(error){status.textContent=error.message;}
+    finally{save.disabled=false;}
+  };
+  dialog.addEventListener('close',()=>{if(opener.isConnected)opener.focus({preventScroll:true});},{once:true});
+  view.append(dialog);showDialog(dialog);form.elements.title.focus();
+}
+
+// Previews: a 480-pixel JPEG of a photo, or of a video's first moments. Failure only means no preview.
+async function makePreview(file){
+  const max=480,canvas=document.createElement('canvas');
+  const draw=(source,width,height)=>{
+    const scale=Math.min(1,max/Math.max(width,height));
+    canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+    canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+  };
+  let width,height,duration=null;
+  if(file.type.startsWith('image/')){
+    const bitmap=await createImageBitmap(file,{imageOrientation:'from-image'});
+    width=bitmap.width;height=bitmap.height;draw(bitmap,width,height);bitmap.close?.();
+  }else{
+    const url=URL.createObjectURL(file),video=document.createElement('video');
+    try{
+      video.muted=true;video.playsInline=true;video.preload='auto';video.src=url;
+      await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('timeout')),10000);
+        video.onloadeddata=()=>{clearTimeout(timer);resolve();};video.onerror=()=>{clearTimeout(timer);reject(new Error('unreadable'));};});
+      await new Promise(resolve=>{const timer=setTimeout(resolve,4000);video.onseeked=()=>{clearTimeout(timer);resolve();};video.currentTime=Math.min(0.5,(video.duration||1)/2);});
+      width=video.videoWidth;height=video.videoHeight;
+      if(Number.isFinite(video.duration)&&video.duration>0)duration=Math.round(video.duration*1000);
+      if(!width||!height)throw new Error('no frame');
+      draw(video,width,height);
+    }finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
+  }
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.8));
+  return {blob,width,height,duration};
+}
+
+// Date taken and camera from a JPEG's EXIF block. Anything unreadable is skipped.
+export async function photoDetails(file){
+  if(file.type!=='image/jpeg')return {};
+  try{
+    const view=new DataView(await file.slice(0,262144).arrayBuffer());
+    if(view.getUint16(0)!==0xffd8)return {};
+    const ascii=(at,length)=>String.fromCharCode(...new Uint8Array(view.buffer,at,Math.min(length,view.byteLength-at)));
+    for(let offset=2;offset+4<=view.byteLength;){
+      const marker=view.getUint16(offset),length=view.getUint16(offset+2);
+      if((marker&0xff00)!==0xff00||marker===0xffda)break;
+      if(marker===0xffe1&&ascii(offset+4,6)==='Exif\0\0')return readTiff(view,offset+10,Math.min(view.byteLength,offset+2+length));
+      offset+=2+length;
+    }
+  }catch{}
+  return {};
+}
+function readTiff(view,start,end){
+  const little=view.getUint16(start)===0x4949;
+  const u16=at=>view.getUint16(at,little),u32=at=>view.getUint32(at,little);
+  const entries=ifd=>{
+    const out={},at=start+ifd;
+    if(at+2>end)return out;
+    for(let i=0,count=u16(at);i<count&&at+2+i*12+12<=end;i++){
+      const e=at+2+i*12,type=u16(e+2),n=u32(e+4),width=type===2?1:type===3?2:4;
+      out[u16(e)]={type,n,at:n*width>4?start+u32(e+8):e+8};
+    }
+    return out;
+  };
+  const text=entry=>{
+    if(!entry||entry.type!==2)return '';
+    let value='';
+    for(let i=0;i<entry.n&&entry.at+i<end;i++){const c=view.getUint8(entry.at+i);if(!c)break;value+=String.fromCharCode(c);}
+    return value.trim();
+  };
+  const first=entries(u32(start+4)),exif=first[0x8769]?entries(u32(first[0x8769].at)):{};
+  const raw=text(exif[0x9003])||text(exif[0x9004])||text(first[0x0132]),zone=text(exif[0x9011]);
+  const match=/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(raw);
+  const taken=match?Date.parse(match[1]+'-'+match[2]+'-'+match[3]+'T'+match[4]+':'+match[5]+':'+match[6]+(/^[+-]\d{2}:\d{2}$/.test(zone)?zone:'')):NaN;
+  const make=text(first[0x010f]),model=text(first[0x0110]);
+  const camera=model&&make&&model.toLowerCase().startsWith(make.toLowerCase().split(' ')[0])?model:[make,model].filter(Boolean).join(' ');
+  return {taken:Number.isFinite(taken)?taken:null,camera:camera.slice(0,80)||null};
+}
+
+function sendSimple(path,file,query,signal,progress){
+  return new Promise((resolve,reject)=>{
+    const request=new XMLHttpRequest();
+    request.open('POST','/api/'+path+'?'+query);
+    request.setRequestHeader('Content-Type',file.type);
+    request.responseType='json';
+    request.upload.onprogress=event=>{if(event.lengthComputable)progress(event.loaded/event.total);};
+    request.onload=()=>{
+      if(request.status>=200&&request.status<300)return resolve(request.response);
+      const error=new Error(request.response?.error||'The upload could not be completed.');error.status=request.status;reject(error);
+    };
+    request.onerror=()=>reject(new Error('The app service could not be reached.'));
+    request.ontimeout=()=>reject(new Error('The upload timed out.'));
+    signal.addEventListener('abort',()=>request.abort(),{once:true});
+    request.onabort=()=>reject(new Error('Upload cancelled.'));
+    request.send(file);
+  });
+}
+
+async function sendLarge(album,file,fields,signal,progress,maxLarge){
+  if(file.size>maxLarge)throw new Error('Videos can be up to '+sizeLabel(maxLarge)+'.');
+  const key='acs:album-upload:'+[album,file.name,file.size,file.lastModified].join('|');
+  let info=null;
+  try{
+    const saved=JSON.parse(localStorage.getItem(key)??'null');
+    if(saved?.id)info=await api(base(album)+'/uploads/'+saved.id,{signal}).catch(()=>null);
+  }catch{}
+  if(!info||info.size!==file.size){
+    info=await api(base(album)+'/uploads',{...jsonRequest('POST',{...fields,size:file.size}),signal});
+    try{localStorage.setItem(key,JSON.stringify({id:info.id}));}catch{}
+  }
+  const total=Math.ceil(file.size/info.partSize),done=new Set(info.done);
+  const waiting=Array.from({length:total},(_,i)=>i+1).filter(part=>!done.has(part));
+  let sent=[...done].reduce((sum,part)=>sum+Math.min(info.partSize,file.size-(part-1)*info.partSize),0);
+  progress(sent/file.size);
+  async function worker(){
+    while(waiting.length){
+      if(signal.aborted)throw new Error('Upload cancelled.');
+      const part=waiting.shift(),start=(part-1)*info.partSize,blob=file.slice(start,Math.min(file.size,start+info.partSize));
+      for(let attempt=0;;attempt++){
+        try{await sendUploadPart(base(album)+'/uploads/'+info.id+'?part='+part,blob,signal);break;}
+        catch(error){
+          if(signal.aborted||error.status&&error.status<500&&error.status!==429||attempt>=4)throw error;
+          await pause(1000*2**attempt);
+        }
+      }
+      sent+=blob.size;progress(sent/file.size);
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(3,waiting.length)},worker));
+  const result=await api(base(album)+'/uploads/'+info.id+'/complete',{...jsonRequest('POST',{}),signal});
+  try{localStorage.removeItem(key);}catch{}
+  return result;
+}
+
+function albumPage(view,id,startItem){
+  view.classList.add('gallery-page','album-page');
+  view.innerHTML='<p class="muted gallery-status" role="status">Loading album…</p>';
+  let album=null,next=null,type='all',controller,selecting=false,viewer=null;
+  const items=new Map(),selected=new Set();
+  if(!albumUploads.has(id))albumUploads.set(id,{entries:[],queue:[],uploading:new Set(),abort:new AbortController(),failed:0,finished:0,job:null});
+  const S=albumUploads.get(id);
+  const thumbnailObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){const player=entry.target;if(player.dataset.src){player.src=player.dataset.src;delete player.dataset.src;}thumbnailObserver.unobserve(player);}},{rootMargin:'180px'}):null;
+
+  function drawShell(){
+    const people=album.people.filter(p=>p.role!=='viewer');
+    view.innerHTML='<header class="gallery-header"><div class="gallery-title"><a href="#albums" class="icon-button compact-action" aria-label="Back to Shared albums" title="Back to Shared albums">'+icon('back')+'</a>'+heading(album.title)+'</div>'+
+      '<div class="gallery-heading-actions">'+iconButton('share','Share album link',{attributes:'data-share'})+
+      iconButton(album.canManage?'personPlus':'users',album.canManage?'People and access':'Who can add photos',{attributes:'data-people'})+
+      (album.canManage?iconButton('settings','Album settings',{attributes:'data-settings'}):'')+'</div></header>'+
+      (album.description?'<p class="album-description">'+esc(album.description)+'</p>':'')+
+      '<p class="muted album-meta" data-meta></p>'+
+      (album.canUpload?'<div class="album-upload"><label class="button primary album-add">'+icon('upload')+'<span>Add photos and videos</span><input type="file" multiple accept="'+accept+'" hidden data-files></label><div class="album-queue" data-queue hidden aria-live="polite"></div></div>':
+        '<p class="muted album-view-only">'+icon('lock')+' You can view and download. Ask an album manager if you would like to add photos.</p>')+
+      '<div class="gallery-toolbar"><div class="gallery-filters" role="group" aria-label="Show">'+[['all','All'],['image','Photos'],['video','Videos'],...(album.canUpload?[['mine','Mine']]:[])].map(([value,label])=>
+        '<button type="button" data-filter="'+value+'" aria-pressed="'+(value===type)+'">'+label+'</button>').join('')+'</div>'+
+      '<button type="button" class="button outline album-select-toggle" data-select aria-pressed="false">'+icon('check')+'<span>Select</span></button></div>'+
+      '<div class="album-selection" data-selection hidden><span data-selected-count>0 selected</span><button type="button" class="button outline" data-download-selected>'+icon('download')+'Download</button>'+
+      (album.canManage?'<button type="button" class="button outline" data-cover-selected>'+icon('photo')+'Use as cover</button>':'')+
+      '<button type="button" class="button outline danger" data-remove-selected>'+icon('trash')+'Remove</button></div>'+
+      '<p class="muted gallery-status" role="status" data-status></p><div class="gallery-grid album-grid" data-grid></div><button class="button outline gallery-more" type="button" data-more hidden>Load more</button>';
+    drawMeta();
+    view.querySelector('[data-share]').onclick=event=>openShareLink('#albums/'+album.id,album.title,event.currentTarget);
+    view.querySelector('[data-people]').onclick=event=>album.canManage?managePeople(event.currentTarget):showContributors(event.currentTarget,people);
+    view.querySelector('[data-settings]')?.addEventListener('click',event=>editSettings(event.currentTarget));
+    const files=view.querySelector('[data-files]');
+    if(files)files.onchange=()=>{addFiles([...files.files]);files.value='';};
+    // The upload area tells the uploads module this album is on screen, so the tray leaves its uploads out.
+    const uploads=view.querySelector('.album-upload');
+    if(uploads){uploads.dataset.uploadQuiet='';follow('album:'+id,uploads,route=>route==='albums/'+id);}
+    for(const button of view.querySelectorAll('[data-filter]'))button.onclick=()=>{
+      if(type===button.dataset.filter)return;
+      type=button.dataset.filter;
+      for(const other of view.querySelectorAll('[data-filter]'))other.setAttribute('aria-pressed',String(other===button));
+      void load();
+    };
+    view.querySelector('[data-select]').onclick=()=>setSelecting(!selecting);
+    view.querySelector('[data-more]').onclick=()=>load(false);
+    view.querySelector('[data-download-selected]').onclick=downloadSelected;
+    view.querySelector('[data-remove-selected]').onclick=removeSelected;
+    view.querySelector('[data-cover-selected]')?.addEventListener('click',useAsCover);
+    drawQueue();
+  }
+  function drawMeta(){
+    const meta=view.querySelector('[data-meta]');
+    if(!meta||!album.counts)return;
+    const c=album.counts;
+    meta.textContent=[c.photos+' '+(c.photos===1?'photo':'photos'),c.videos+' '+(c.videos===1?'video':'videos'),
+      c.contributors?'from '+c.contributors+' '+(c.contributors===1?'person':'people'):'',album.audience==='community'?'Visible to the ACS community':'Visible to people added',roleNames[album.role]].filter(Boolean).join(' · ');
+  }
+
+  // Items in grid order, so the viewer moves the way the grid reads.
+  const ordered=()=>[...view.querySelectorAll('.album-tile')].map(tile=>items.get(tile.dataset.item)).filter(Boolean);
+  // Opening an item gives it its own address without reloading the page.
+  function route(entry){
+    const target='#albums/'+id+(entry?'/'+entry.id:'');
+    if(location.hash!==target&&location.hash.startsWith('#albums/'+id))history.replaceState(history.state,'',target);
+  }
+  function openItem(entry,opener){
+    if(viewer)return;
+    let list=ordered();
+    if(!list.some(i=>i.id===entry.id))list=[entry];
+    const single=list.length===1&&!items.has(entry.id);
+    const handle=openAlbumViewer(view,{
+      album:{id:album.id,title:album.title,canManage:album.canManage,get more(){return next!==null&&!single;},loadMore:()=>{if(next!==null&&!single&&!controller?.loading)void load(false);}},
+      items:()=>single?[entry]:ordered(),index:list.findIndex(i=>i.id===entry.id),opener,
+      onRoute:shown=>{route(shown);if(!shown)viewer=null;},
+      onCaption:changed=>{const tileButton=view.querySelector('.album-tile[data-item="'+changed.id+'"] button');if(tileButton)tileButton.title=changed.caption||changed.name;},
+      onCover:async chosen=>{
+        try{const result=await api(base(album.id),jsonRequest('PUT',{cover:chosen.id,revision:album.revision}));album={...album,...result.album};notice('Album cover changed.');}
+        catch(error){notice(error.message);}
+      },
+      onRemove:async removed=>{
+        await api(base(album.id)+'/items/'+removed.id,{method:'DELETE'});
+        removeTile(removed);notice('Removed from the album.');
+      }
+    });
+    viewer=handle;
+  }
+  function removeTile(removed){
+    const article=view.querySelector('.album-tile[data-item="'+removed.id+'"]');
+    const day=article?.closest('.album-day');
+    article?.remove();items.delete(removed.id);selected.delete(removed.id);
+    if(day&&!day.querySelector('.album-tile'))day.remove();
+    if(album.counts){album.counts[removed.mime.startsWith('video/')?'videos':'photos']--;album.counts.total--;drawMeta();}
+    syncSelection();
+  }
+  // Days in the grid, newest first, like the order items are listed in.
+  function daySection(time,prepend){
+    const date=new Date(time),key=date.toDateString(),root=view.querySelector('[data-grid]');
+    let section=[...root.children].find(child=>child.dataset.day===key);
+    if(!section){
+      const today=new Date().toDateString(),yesterday=new Date(Date.now()-86400000).toDateString();
+      section=document.createElement('section');section.className='gallery-month album-day';section.dataset.day=key;
+      section.innerHTML='<h2>'+esc(key===today?'Today':key===yesterday?'Yesterday':dayFormat.format(date))+'</h2><div class="gallery-grid"></div>';
+      if(prepend)root.prepend(section);else root.append(section);
+    }
+    return section.querySelector('.gallery-grid');
+  }
+
+  function tile(item,{prepend=false}={}){
+    if(!view.querySelector('[data-grid]')||items.has(item.id))return;
+    const grid=daySection(item.createdAt,prepend);
+    items.set(item.id,item);
+    const image=item.mime.startsWith('image/'),url=itemURL(album.id,item.id);
+    const label=(image?'View photo ':'Play video ')+(item.caption||item.name)+(item.duration?', '+durationLabel(item.duration):'')+', added by '+item.uploader;
+    const article=document.createElement('article');
+    article.className='gallery-tile album-tile';article.dataset.item=item.id;
+    const preview=item.thumb||image?'<img loading="lazy" decoding="async" alt="" src="'+esc(url+'?size=thumb')+'">':
+      '<video muted playsinline preload="metadata" data-src="'+esc(url)+'#t=0.1" aria-hidden="true"></video>';
+    article.innerHTML='<button type="button" class="gallery-thumbnail" aria-label="'+esc(label)+'" title="'+esc(item.caption||item.name)+'">'+preview+
+      (image?'':'<span class="gallery-video-badge album-duration" aria-hidden="true">'+icon('play')+(item.duration?'<span>'+durationLabel(item.duration)+'</span>':'')+'</span>')+'<span class="album-check" aria-hidden="true">'+icon('check')+'</span></button>';
+    if(prepend)grid.prepend(article);else grid.append(article);
+    const button=article.querySelector('button'),video=article.querySelector('video[data-src]');
+    if(video){if(thumbnailObserver)thumbnailObserver.observe(video);else{video.src=video.dataset.src;delete video.dataset.src;}}
+    const img=article.querySelector('img');
+    if(img)img.onerror=()=>{img.replaceWith(Object.assign(document.createElement('span'),{className:'album-cover-empty',innerHTML:icon(image?'photo':'video')}));};
+    button.onclick=()=>{
+      if(selecting){toggleSelected(item.id,article);return;}
+      openItem(item,button);
+    };
+  }
+
+  async function load(reset=true){
+    controller?.abort();
+    const active=controller=new AbortController();
+    active.loading=true;
+    const status=view.querySelector('[data-status]'),more=view.querySelector('[data-more]');
+    if(reset){next=null;items.clear();selected.clear();syncSelection();thumbnailObserver?.disconnect();view.querySelector('[data-grid]')?.replaceChildren();}
+    if(status){status.classList.remove('gallery-empty');status.textContent=reset?'Loading…':'';}
+    if(more)more.disabled=true;
+    try{
+      const data=await api(base(id)+'?'+new URLSearchParams({type,offset:reset?0:next??0}),{signal:active.signal});
+      if(active.signal.aborted||!view.isConnected)return;
+      if(data.album){
+        const first=!album;
+        album=data.album;
+        if(first){drawShell();if(sessionStorage.getItem('acs-album-new')===id){sessionStorage.removeItem('acs-album-new');managePeople(view.querySelector('[data-people]'),true);}}
+        else drawMeta();
+      }
+      for(const item of data.items)tile(item);
+      next=data.next;
+      const statusNow=view.querySelector('[data-status]'),moreNow=view.querySelector('[data-more]');
+      moreNow.hidden=next===null;moreNow.disabled=false;
+      statusNow.textContent=items.size?'':type==='all'?(album.canUpload?'No photos or videos yet. Add the first ones.':'No photos or videos yet.'):'Nothing to show here.';
+      statusNow.classList.toggle('gallery-empty',!items.size);
+      if(startItem){
+        const wanted=startItem;startItem=null;
+        if(items.has(wanted))openItem(items.get(wanted),null);
+        else api(base(id)+'/items/'+wanted+'?info=1').then(({item})=>openItem(item,null),()=>{route(null);notice('That photo or video is no longer in the album.');});
+      }
+    }catch(error){
+      if(active.signal.aborted)return;
+      const target=view.querySelector('[data-status]')??view.querySelector('[role=status]');
+      if(!album&&error.status===404){view.innerHTML=heading('Shared albums')+empty('This album is unavailable. It may have been deleted, or you no longer have access.',linkButton('Back to Shared albums','#albums','outline','back'));return;}
+      if(target)target.textContent=error.message;
+      const more=view.querySelector('[data-more]');if(more){more.hidden=false;more.disabled=false;more.textContent='Try again';}
+    }finally{active.loading=false;}
+  }
+
+  // Uploads: three at a time, previews made just before each file is sent.
+  function addFiles(files){
+    const limitLarge=album.limits.large;
+    for(const file of files){
+      const entry={file,id:crypto.randomUUID(),progress:0,state:'waiting',error:''};
+      if(!types.includes(file.type)){entry.state='failed';entry.error='Not a supported photo or video. Use JPEG, PNG, WebP, GIF, MP4, MOV or WebM.';S.failed++;}
+      else if(file.size>limitLarge){entry.state='failed';entry.error='Larger than '+sizeLabel(limitLarge)+'.';S.failed++;}
+      else if(!file.size){entry.state='failed';entry.error='This file is empty.';S.failed++;}
+      if(entry.state==='waiting')S.queue.push(entry);
+      S.entries.push(entry);
+    }
+    drawQueue();pump();
+  }
+  function pump(){
+    if(S.queue.length&&!S.job?.running)startJob();
+    while(S.uploading.size<3&&S.queue.length){
+      const entry=S.queue.shift();
+      S.uploading.add(entry);
+      void send(entry).finally(()=>{S.uploading.delete(entry);S.draw?.();pump();});
+    }
+    S.draw?.();
+  }
+  // The whole batch is one background upload, so leaving the album asks once and the tray shows overall progress.
+  function startJob(){
+    S.counted=S.finished;
+    S.job=startUpload('Adding to '+album.title,({signal,progress})=>new Promise((resolve,reject)=>{
+      S.report=progress;S.finish=resolve;
+      signal.addEventListener('abort',()=>{
+        S.queue.splice(0).forEach(e=>{e.state='cancelled';});
+        S.abort.abort();S.abort=new AbortController();
+        reject(signal.reason);S.draw?.();
+      },{once:true});
+    }),{scope:'album:'+id});
+  }
+  async function send(entry){
+    const {file}=entry,signal=S.abort.signal;
+    entry.state='preparing';S.draw?.();
+    let preview=null;
+    try{preview=await makePreview(file);}catch{}
+    const exif=await photoDetails(file);
+    const fields={name:file.name,type:file.type,width:preview?.width??'',height:preview?.height??'',taken:exif.taken||file.lastModified||'',
+      duration:preview?.duration??'',camera:exif.camera??''};
+    entry.state='uploading';S.draw?.();
+    const progress=value=>{entry.progress=value;drawQueueSoon();};
+    try{
+      const result=file.size<=album.limits.simple?await sendSimple(base(album.id)+'/items',file,new URLSearchParams(fields),signal,progress):
+        await sendLarge(album.id,file,fields,signal,progress,album.limits.large);
+      const item=result.item;
+      if(preview?.blob){
+        try{
+          await fetch(itemURL(album.id,item.id,'/thumb'),{method:'PUT',body:preview.blob,headers:{'Content-Type':'image/jpeg'},signal}).then(r=>{if(r.ok)item.thumb=true;});
+        }catch{}
+      }
+      entry.state='done';S.finished++;
+      S.added?.(item);
+    }catch(error){
+      entry.state=signal.aborted?'cancelled':'failed';entry.error=error.message;S.failed++;
+    }
+  }
+  const retryable=entry=>types.includes(entry.file.type)&&entry.file.size>0&&entry.file.size<=album.limits.large;
+  // A finished upload shows in the album page that is open now.
+  S.added=item=>{
+    if(type==='all'||type==='mine'||item.mime.startsWith(type+'/')){
+      tile(item,{prepend:true});
+      const status=view.querySelector('[data-status]');if(status){status.textContent='';status.classList.remove('gallery-empty');}
+    }
+    if(album.counts){album.counts[item.mime.startsWith('video/')?'videos':'photos']++;drawMeta();}
+  };
+  S.draw=()=>drawQueue();
+  let drawTimer=0;
+  function drawQueueSoon(){if(!drawTimer)drawTimer=requestAnimationFrame(()=>{drawTimer=0;S.draw?.();});}
+  function drawQueue(){
+    const active=S.entries.filter(e=>['waiting','preparing','uploading'].includes(e.state));
+    const problems=S.entries.filter(e=>e.state==='failed');
+    const totalBytes=S.entries.filter(e=>e.state!=='failed'&&e.state!=='cancelled').reduce((n,e)=>n+e.file.size,0);
+    const sentBytes=S.entries.reduce((n,e)=>n+(e.state==='done'?e.file.size:e.state==='uploading'?e.file.size*e.progress:0),0);
+    const percent=totalBytes?Math.floor(sentBytes/totalBytes*100):100;
+    if(S.job?.running){
+      // The tray counts this batch only; the album's own list keeps the running total.
+      const added=S.finished-(S.counted??0);
+      if(active.length)S.report?.('Adding '+active.length+' of '+(active.length+added)+' to '+album.title,percent);
+      else S.finish?.((added?'Added '+added+' '+(added===1?'item':'items')+' to '+album.title+'.':'Nothing added to '+album.title+'.')+
+        (problems.length?' '+problems.length+' could not be added.':''));
+    }
+    const box=view.querySelector('[data-queue]');
+    if(!box)return;
+    box.hidden=!S.entries.length;
+    if(!S.entries.length)return;
+    box.innerHTML=(active.length?'<div class="album-queue-head"><strong>Adding '+active.length+' of '+(active.length+S.finished)+'…</strong><button type="button" class="button outline" data-cancel-uploads>Cancel</button></div>'+
+        '<progress max="100" value="'+percent+'" aria-label="Upload progress">'+percent+'%</progress><small class="muted">Uploads keep going if you leave this album. Closing ACS stops them.</small>':
+        '<div class="album-queue-head"><strong>'+(S.finished?'Added '+S.finished+' '+(S.finished===1?'item':'items')+'.':'Nothing added.')+'</strong><button type="button" class="button outline" data-clear-uploads>Done</button></div>')+
+      (problems.length?'<details class="album-queue-problems" open><summary>'+problems.length+' could not be added</summary><ul>'+problems.map(e=>'<li><strong>'+esc(e.file.name)+'</strong>: '+esc(e.error)+'</li>').join('')+'</ul>'+
+        (problems.some(retryable)?'<button type="button" class="button outline" data-retry-uploads>'+icon('refresh')+'Try again</button>':'')+'</details>':'');
+    box.querySelector('[data-cancel-uploads]')?.addEventListener('click',async()=>{
+      if(!await confirmAction('Stop adding the remaining photos and videos? Items already added stay in the album.',{label:'Stop uploads',danger:true}))return;
+      cancelUploads('album:'+id);
+    });
+    box.querySelector('[data-clear-uploads]')?.addEventListener('click',()=>{S.entries.length=0;S.failed=S.finished=0;drawQueue();});
+    box.querySelector('[data-retry-uploads]')?.addEventListener('click',()=>{
+      const retry=S.entries.filter(e=>e.state==='failed'&&retryable(e));
+      for(const e of retry){e.state='waiting';e.progress=0;e.error='';failed--;S.queue.push(e);}
+      pump();
+    });
+  }
+
+  function syncSelection(){
+    const bar=view.querySelector('[data-selection]');
+    if(!bar)return;
+    bar.hidden=!selecting;
+    bar.querySelector('[data-selected-count]').textContent=selected.size+' selected';
+    const chosen=[...selected].map(i=>items.get(i)).filter(Boolean);
+    bar.querySelector('[data-download-selected]').disabled=!chosen.length;
+    bar.querySelector('[data-remove-selected]').disabled=!chosen.some(i=>i.canRemove);
+    const cover=bar.querySelector('[data-cover-selected]');
+    if(cover)cover.disabled=chosen.length!==1||!(chosen[0].thumb||chosen[0].mime.startsWith('image/'));
+  }
+  function setSelecting(value){
+    selecting=value;
+    const toggle=view.querySelector('[data-select]');
+    toggle.setAttribute('aria-pressed',String(value));
+    toggle.querySelector('span').textContent=value?'Done':'Select';
+    view.querySelector('[data-grid]').classList.toggle('album-selecting',value);
+    if(!value){selected.clear();for(const t of view.querySelectorAll('.album-tile[aria-selected]'))t.removeAttribute('aria-selected');}
+    syncSelection();
+  }
+  function toggleSelected(itemId,article){
+    if(selected.has(itemId)){selected.delete(itemId);article.removeAttribute('aria-selected');}
+    else{selected.add(itemId);article.setAttribute('aria-selected','true');}
+    syncSelection();
+  }
+  async function downloadSelected(){
+    const chosen=[...selected].map(i=>items.get(i)).filter(Boolean);
+    if(chosen.length>10&&!await confirmAction('Download '+chosen.length+' files? Your browser may ask to allow several downloads.',{label:'Download all'}))return;
+    for(const item of chosen){
+      const link=document.createElement('a');link.href=itemURL(album.id,item.id,'?download=1');link.download=item.name;
+      document.body.append(link);link.click();link.remove();
+      await pause(400);
+    }
+  }
+  async function removeSelected(){
+    const chosen=[...selected].map(i=>items.get(i)).filter(i=>i?.canRemove);
+    if(!chosen.length)return;
+    if(!await confirmAction('Remove '+chosen.length+' '+(chosen.length===1?'item':'items')+' from “'+album.title+'”? This deletes them for everyone and cannot be undone.',{label:'Remove',danger:true}))return;
+    try{
+      const {removed}=await api(base(album.id)+'/remove',jsonRequest('POST',{ids:chosen.map(i=>i.id)}));
+      notice(removed+' '+(removed===1?'item':'items')+' removed.');
+      for(const item of chosen)removeTile(item);
+      setSelecting(false);
+    }catch(error){notice(error.message);}
+  }
+  async function useAsCover(){
+    const [itemId]=selected;
+    try{
+      const result=await api(base(album.id),jsonRequest('PUT',{cover:itemId,revision:album.revision}));
+      album={...album,...result.album};notice('Album cover changed.');setSelecting(false);
+    }catch(error){notice(error.message);}
+  }
+
+  function editSettings(opener){
+    const dialog=dialogShell('Album settings',albumForm(album)+(album.canDelete?'<hr><section class="stack"><h3>Delete album</h3><p class="muted">Deletes the album and every photo and video in it for everyone.</p><button type="button" class="button outline danger" data-delete>'+icon('trash')+'Delete album</button></section>':''));
+    const form=dialog.querySelector('form'),guard=protectInput(form),status=form.querySelector('[role=status]'),save=form.querySelector('[type=submit]');
+    protectDialog(dialog,guard,{closeButton:form.querySelector('[data-cancel]')});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(save.disabled)return;
+      save.disabled=true;status.textContent='Saving…';
+      try{
+        const result=await api(base(album.id),jsonRequest('PUT',{...Object.fromEntries(new FormData(form)),revision:album.revision}));
+        guard.saved();dialog.close();
+        album={...album,...result.album};
+        view.querySelector('.page-heading h1').textContent=album.title;
+        const description=view.querySelector('.album-description');
+        if(description)description.textContent=album.description;
+        else if(album.description)view.querySelector('[data-meta]').insertAdjacentHTML('beforebegin','<p class="album-description">'+esc(album.description)+'</p>');
+        drawMeta();notice('Album saved.');
+      }catch(error){status.textContent=error.message;}
+      finally{save.disabled=false;}
+    };
+    dialog.querySelector('[data-delete]')?.addEventListener('click',async()=>{
+      if(!await confirmAction('Delete “'+album.title+'” and all '+(album.counts.total)+' photos and videos in it? Everyone loses access, and this cannot be undone.',{label:'Delete album',danger:true}))return;
+      try{await api(base(album.id),{method:'DELETE'});guard.saved();dialog.close();notice('Album deleted.');location.hash='#albums';}
+      catch(error){status.textContent=error.message;}
+    });
+    dialog.addEventListener('close',()=>{if(opener.isConnected)opener.focus({preventScroll:true});},{once:true});
+    view.append(dialog);showDialog(dialog);
+  }
+
+  function showContributors(opener,people){
+    const dialog=dialogShell('Who can add photos','<ul class="album-people">'+(people.map(p=>'<li><span class="library-share-avatar" aria-hidden="true">'+esc(p.name.trim()[0]?.toUpperCase()??'?')+'</span><span><strong>'+esc(p.name)+'</strong><small>'+esc(roleNames[p.role])+'</small></span></li>').join('')||'<li class="muted">Only the album owner.</li>')+'</ul>'+
+      '<p class="muted">'+(album.ownerName?'Created by '+esc(album.ownerName)+'. ':'')+'Ask an album manager if you would like to add photos.</p><div class="form-actions"><button type="button" class="button primary" data-close>Done</button></div>');
+    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+    dialog.addEventListener('close',()=>{if(opener.isConnected)opener.focus({preventScroll:true});},{once:true});
+    view.append(dialog);showDialog(dialog);
+  }
+
+  function managePeople(opener,welcome=false){
+    const owner=album.role==='owner';
+    const roleOptions=(value,{remove=false}={})=>Object.entries(roleNames).filter(([key])=>key!=='owner'&&(owner||key!=='manager'))
+      .map(([key,label])=>'<option value="'+key+'" '+(key===value?'selected':'')+'>'+label+'</option>').join('')+(remove?'<option value="">Remove access</option>':'');
+    const dialog=dialogShell('People and access',(welcome?'<p class="album-welcome">Your album is ready. Add the people who can upload, then share the link.</p>':'')+
+      '<section class="stack"><h3>Add people</h3><div class="library-share-find"><label class="field">Name or email address<input type="search" name="person" autocomplete="off" maxlength="120" placeholder="Start typing a name, or enter an email address"></label>'+
+      '<ul class="library-share-results" role="listbox" aria-label="Matching people" hidden></ul></div><div class="album-chosen" hidden></div>'+
+      '<details class="album-group-add"><summary>Add everyone in a group</summary><div class="stack"><label class="field">Group<select name="group"><option value="">Loading groups…</option></select></label>'+
+      '<label class="field">Access<select name="group-role">'+roleOptions('contributor')+'</select></label><button type="button" class="button outline" data-add-group>'+icon('users')+'Add group members</button></div></details></section>'+
+      '<section class="stack"><h3>People with access</h3><p class="muted album-audience-note"></p><ul class="library-share-people album-people" data-people></ul></section>'+
+      '<p role="status" class="muted"></p><div class="form-actions"><button type="button" class="button outline" data-share-link>'+icon('share')+'Share link</button><button type="button" class="button primary" data-close>Done</button></div>');
+    const find=selector=>dialog.querySelector(selector),status=find('[role=status]');
+    let chosen=null,timer,searchId=0,busy=false;
+    const drawPeople=()=>{
+      find('.album-audience-note').textContent=(album.ownerName?album.ownerName+' owns this album. ':'')+(album.audience==='community'?'Everyone with ACS community access can view it. ':'')+'Only people below who can add photos, and managers, can upload.';
+      find('[data-people]').innerHTML=album.people.map(p=>'<li data-person="'+esc(p.userId)+'"><span class="library-share-avatar" aria-hidden="true">'+esc(p.name.trim()[0]?.toUpperCase()??'?')+'</span>'+
+        '<span class="library-share-who"><strong>'+esc(p.name)+'</strong><small>'+esc(roleNotes[p.role])+'</small></span>'+
+        (owner||p.role!=='manager'?'<select aria-label="Access for '+esc(p.name)+'" data-role>'+roleOptions(p.role,{remove:true})+'</select>':'<span class="muted">'+roleNames[p.role]+'</span>')+'</li>').join('')||
+        '<li class="muted">No one has been added yet.</li>';
+    };
+    async function send(body,message){
+      if(busy)return;busy=true;dialog.setAttribute('aria-busy','true');status.textContent='Saving…';
+      try{
+        const result=await api(base(album.id)+'/people',jsonRequest('PUT',body));
+        album.people=result.people;drawPeople();status.textContent=typeof message==='function'?message(result):message;
+      }catch(error){status.textContent=error.message;drawPeople();}
+      finally{busy=false;dialog.removeAttribute('aria-busy');}
+    }
+    function drawChosen(){
+      const box=find('.album-chosen');box.hidden=!chosen;
+      if(!chosen)return;
+      box.innerHTML='<div class="staff-row staff-between"><strong>'+esc(chosen.name||chosen.email)+'</strong>'+iconButton('x','Choose someone else',{attributes:'data-unchoose'})+'</div>'+
+        '<label class="field">Access<select name="role">'+roleOptions('contributor')+'</select></label><label class="check-label"><input type="checkbox" name="notify" checked>Notify them</label>'+
+        '<button type="button" class="button primary" data-add>'+icon('personPlus')+'Add</button>';
+    }
+    async function search(text){
+      const current=++searchId,results=find('.library-share-results');
+      if(!text.trim()){results.hidden=true;results.innerHTML='';return;}
+      try{
+        const {people}=await api(base(album.id)+'/people?q='+encodeURIComponent(text.trim()));
+        if(current!==searchId)return;
+        const known=new Set(album.people.map(p=>p.userId));
+        results.innerHTML=people.map((p,i)=>'<li><button type="button" role="option" data-pick="'+i+'" '+(known.has(p.userId)?'disabled':'')+'><strong>'+esc(p.name||p.email)+'</strong>'+
+          '<small>'+esc([p.email,known.has(p.userId)?'Already added':''].filter(Boolean).join(' · '))+'</small></button></li>').join('')||
+          '<li class="muted">'+(/@/.test(text)?'No account uses that email address.':'No one by that name. Try their email address.')+'</li>';
+        results.hidden=false;
+        results.onclick=event=>{
+          const pick=event.target.closest('[data-pick]');if(!pick)return;
+          chosen=people[pick.dataset.pick];results.hidden=true;find('[name=person]').value='';drawChosen();find('.album-chosen select')?.focus();
+        };
+      }catch(error){if(current===searchId)status.textContent=error.message;}
+    }
+    dialog.addEventListener('input',event=>{if(event.target.name==='person'){clearTimeout(timer);timer=setTimeout(()=>search(event.target.value),200);}});
+    dialog.addEventListener('keydown',event=>{if(event.target.name==='person'&&event.key==='Enter'){event.preventDefault();clearTimeout(timer);void search(event.target.value);}});
+    dialog.addEventListener('change',event=>{
+      if(!event.target.matches('[data-role]'))return;
+      const user=event.target.closest('[data-person]').dataset.person;
+      void send({people:[{userId:user,role:event.target.value||null}]},event.target.value?'Access changed.':'Access removed.');
+    });
+    dialog.addEventListener('click',event=>{
+      const target=event.target.closest('button');if(!target)return;
+      if(target.matches('[data-unchoose]')){chosen=null;drawChosen();find('[name=person]').focus();}
+      else if(target.matches('[data-add]')){
+        const box=find('.album-chosen'),person=chosen;
+        const body={people:[{userId:person.userId,role:box.querySelector('[name=role]').value}],notify:box.querySelector('[name=notify]').checked};
+        chosen=null;drawChosen();void send(body,'Added '+(person.name||person.email)+'.');find('[name=person]').focus();
+      }else if(target.matches('[data-add-group]')){
+        const group=find('[name=group]').value;
+        if(!group){status.textContent='Choose a group.';return;}
+        void send({group,role:find('[name=group-role]').value},result=>result.added?'Added '+result.added+' '+(result.added===1?'person':'people')+' from the group.':'Everyone in that group already has access.');
+      }else if(target.matches('[data-share-link]'))openShareLink('#albums/'+album.id,album.title,target);
+      else if(target.matches('[data-close]'))dialog.close();
+    });
+    addFieldClear(find('[name=person]'),{label:'Clear search'});
+    api(base(album.id)+'/people?groups=1').then(({groups})=>{
+      find('[name=group]').innerHTML='<option value="">'+(groups.length?'Choose a group':'You are not in any groups')+'</option>'+groups.map(g=>'<option value="'+esc(g.id)+'">'+esc(g.title)+' ('+g.size+')</option>').join('');
+    }).catch(()=>{find('[name=group]').innerHTML='<option value="">Groups unavailable</option>';});
+    dialog.addEventListener('close',()=>{clearTimeout(timer);if(opener?.isConnected)opener.focus({preventScroll:true});},{once:true});
+    drawPeople();view.append(dialog);showDialog(dialog);find('[name=person]').focus();
+  }
+
+  view.addEventListener('panelhide',()=>{controller?.abort();thumbnailObserver?.disconnect();view.querySelector('dialog.album-viewer[open]')?.close();},{once:true});
+  return load();
+}

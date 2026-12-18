@@ -1,0 +1,277 @@
+/* Full-screen Glimmers viewer and composer */
+/* Full-screen ACS story experience */
+body:is([data-page=glimmers],[data-page=new-glimmer]) :is(.sidebar,.topbar,.mobile-nav,.mini){display:none!important}
+body:is([data-page=glimmers],[data-page=new-glimmer]) .shell{margin:0;background:#000;color:#fff;color-scheme:dark}
+body:is([data-page=glimmers],[data-page=new-glimmer]) main{position:relative;display:flex;flex-direction:column;max-width:640px;min-height:var(--acs-presentation-height);margin:auto;padding:calc(10px + var(--acs-top-safe)) 12px calc(20px + env(safe-area-inset-bottom));background:linear-gradient(180deg,#34332b 0%,#15191c 29%,#000 65%);color:white}
+body[data-page=new-glimmer] main{background:#000}
+body[data-page=glimmers] #view-after{margin-top:auto;width:100%;max-width:none}
+.story-top{position:relative}
+.story-progress{display:flex;gap:4px;margin:0 0 10px;height:3px}
+.story-progress span{flex:1;min-width:0;background:#ffffff42;border-radius:6px}
+.story-progress span.seen{background:#e9ba47}
+.story-head{display:flex;align-items:center;gap:8px;min-height:44px;margin-bottom:10px}
+.story-author{background:#dceaf7;color:#22588b;border-radius:999px;font-weight:800;padding:4px 10px;font-size:.9rem}
+.story-age{color:#c8c8c8;font-size:.9rem}
+.story-spacer{flex:1}
+.story-circle{border:0;background:#ffffff12;color:white;border-radius:50%;width:42px;height:42px;display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:1.15rem}
+.story-circle:hover{background:#ffffff30}
+.story-circle svg{width:21px;height:21px}
+.story-add{border:1px solid #777;background:transparent}
+.story-media-nav{position:absolute;inset:70px 0 0;display:flex;justify-content:space-between;pointer-events:none;z-index:2}
+.story-media-nav .story-step{pointer-events:auto;align-self:center;opacity:.55}
+.story-media-nav .story-step:only-child{margin-left:auto}
+.story-step{display:inline-flex;align-items:center;justify-content:center;width:32px;height:42px;color:#fff;border-radius:8px;background:#0005}
+.story-top .reel-photo{width:100%;max-height:57dvh;object-fit:contain;border-radius:0;background:transparent;margin:0 auto}
+.story-bottom{padding-top:18px}
+.story-bottom .reel-caption{text-align:center;font-size:1.13rem;line-height:1.5;margin:0 8px 17px}
+.story-actions{display:flex;align-items:center;gap:8px}
+.story-actions input{min-width:0;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px}
+.story-bottom .play-message:empty{display:none}
+body[data-page=glimmers] #media-stage:not(.docked){width:100%;max-width:none;border-radius:0;aspect-ratio:auto;height:min(55dvh,620px);background:transparent}
+.story-bottom .reel-soundtrack{background:#151515;border:1px solid #444;color:white;margin:8px 0;max-width:none}
+.story-empty .empty{background:#151515;color:white;border-color:#333}
+.story-create{min-height:calc(var(--acs-presentation-height) - 40px - var(--acs-top-safe) - env(safe-area-inset-bottom));display:flex;flex-direction:column}
+.story-create .story-head{justify-content:space-between}
+.story-create h2{font-size:1.15rem;letter-spacing:-.025em;text-align:center}
+.story-placeholder{visibility:hidden}
+.story-create form{flex:1;display:flex;flex-direction:column;justify-content:center}
+.story-pick{text-align:center;margin:auto 0;padding:0 12px;transform:translateY(-20px)}
+.story-pick-button{position:relative;display:flex;align-items:center;justify-content:center;background:#2e66c6;color:white;border:0;border-radius:var(--control-radius);min-height:44px;padding:8px 10px;font-weight:750;font-size:.875rem;width:100%;cursor:pointer;text-align:center}
+.story-pick-button input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.story-pick-button:focus-within{outline:2px solid white;outline-offset:3px}
+.story-pick p{color:#a0a8ad;margin-top:14px;font-size:.95rem}
+.story-status{color:#cbd5e1;text-align:center;margin:8px 0}
+.story-edit{display:grid;gap:8px;padding:0 8px}
+.story-edit .reel-preview{margin:0}
+.story-edit .reel-preview :is(img,video){max-height:44dvh;width:100%;border-radius:0}
+.story-change{background:none;color:#a8caff;border:0;padding:8px}
+.story-edit .field :is(input,textarea,select){background-color:#171717;color:white;border:1px solid #555}
+.story-edit .field span{color:#ddd}
+.story-edit .field{min-width:0}
+.story-edit .field textarea{resize:vertical}
+.story-edit .check-label input{accent-color:#e9ba47}
+.story-edit .story-pick-button{margin-top:4px}
+.story-comment{display:flex;gap:8px;align-items:center;margin-top:12px}
+.story-comment input{flex:1;min-width:0;min-height:42px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:var(--control-radius);padding:7px 10px;font-size:1rem}
+.story-comment input::placeholder{color:var(--muted)}
+.story-comment .story-circle{border:1px solid var(--line);background:var(--surface-muted);color:var(--ink)}
+.story-comments{max-height:min(46dvh,420px);overflow:auto;overscroll-behavior:contain}
+.story-comments ul{list-style:none;padding:0;margin:0}
+.story-comments li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 1px}
+.story-comments li+li{border-top:1px solid var(--line)}
+.story-comments p{min-width:0;overflow-wrap:anywhere;margin:0}
+.story-comments [data-comment-heart]{min-width:44px;min-height:44px;width:auto;padding:0 8px;gap:4px;color:var(--ink);background:var(--surface-muted);font-size:.8rem;font-variant-numeric:tabular-nums}
+.story-comments [data-comment-heart][aria-pressed=true]{color:#d93c5a}
+.story-comments [data-comment-heart][aria-pressed=true] svg{fill:currentColor}
+.story-bottom .story-status{color:var(--muted)}
+.story-bottom .story-status:empty{display:none}
+body:is([data-page=glimmers],[data-page=new-glimmer]):has(.mini:not([hidden])) main{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+.story-top .story-media-nav:has(.story-step:first-child:last-child[href]){justify-content:flex-end}
+.story-pick-options{display:grid;gap:8px;max-width:420px;margin-inline:auto}
+.story-pick-secondary{background:transparent;border:1px solid #777;color:#fff}
+@media(prefers-reduced-motion:reduce){.logo-link[data-has-new-reels=true]{animation:none}}
+/* Glimmers visual polish */
+.logo-link[data-has-new-reels=true]{animation:none;background:linear-gradient(135deg,#f9e1a0,#e9ba47,#b47b22);box-shadow:0 0 12px #e9ba4755}
+.logo-link[data-has-new-reels=true]::before{box-shadow:0 0 0 2px #e9ba4725,0 0 12px #e9ba4745}
+.logo-link[data-has-new-reels=false][data-has-reels=true]{background:#b2a48a}
+.story-progress span.active{position:relative;overflow:hidden;background:#ffffff42}
+.story-progress span.active::after{content:"";position:absolute;inset:0;background:#e9ba47;transform:scaleX(var(--fill,0));transform-origin:left;pointer-events:none}
+.story-top .reel-photo,#media-stage video{touch-action:pan-y}
+.story-top .reel-photo{touch-action:none}
+.glimmer-intro{margin-bottom:24px}
+.glimmer-intro>span{display:block;font-size:3rem;color:#e9ba47}
+.glimmer-intro h2{font-size:1.65rem}
+.glimmer-intro p{margin-top:6px}
+.story-pick-options{grid-template-columns:1fr 1fr}
+.story-pick-options .story-pick-button{background:#252525}
+.story-pick-options .story-pick-secondary{grid-column:1/-1;background:#e9ba47;color:#171717;border:0}
+.story-edit [data-submit]{background:#e9ba47;color:#171717}
+.glimmer-verse{font-size:.8rem;color:#b2a48a!important}
+
+/* Profile rings for active Glimmers. */
+.glimmer-feed{position:relative;height:100%}
+.glimmer-feed-scroll{height:100%;overflow:auto;overscroll-behavior:contain;padding:calc(12px + var(--acs-top-safe)) 12px 88px}
+.glimmer-feed-share.button{position:absolute;z-index:var(--acs-layer-control);right:12px;bottom:16px;min-height:52px;padding:10px 22px;border-radius:999px;white-space:nowrap;background:#e9ba47;color:#171717;box-shadow:0 4px 20px #0008}
+:root[data-hand=left] .glimmer-feed-share.button{right:auto;left:12px}
+.glimmer-feed-share.button:hover{background:#f6cd68}
+.glimmer-feed-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+.glimmer-feed-head .page-heading{margin:0}
+.glimmer-feed-head .button{flex:none;min-height:44px;white-space:nowrap;color:var(--ink)}
+.glimmer-profiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:clamp(12px,3vw,24px);padding:6px}
+.glimmer-profile{width:100%;max-width:88px;display:grid;align-self:start;justify-self:center;gap:6px;color:var(--ink);text-decoration:none;text-align:center}
+.glimmer-profile-ring{display:grid;aspect-ratio:1;padding:3px;border-radius:50%;background:var(--line)}
+.glimmer-profile.is-viewed .glimmer-profile-ring{background:var(--line);box-shadow:none}
+.glimmer-profile.is-new .glimmer-profile-ring{background:linear-gradient(145deg,#fff0a8,#ffc254 50%,#e26783);box-shadow:0 0 14px #e9a94085}
+.glimmer-profile-name{font-size:.85rem;line-height:1.25;overflow-wrap:anywhere}
+.glimmer-profile:focus-visible{outline:2px solid var(--brand);outline-offset:4px}
+.glimmer-profile-photo{display:grid;place-items:center;overflow:hidden;min-width:0;min-height:0;border:3px solid var(--panel);border-radius:50%;background:var(--surface-muted);font-size:1.15rem;font-weight:700}
+.glimmer-profile-photo img{display:block;width:100%;height:100%;object-fit:cover}
+/* Author identity stays at the leading edge even when playback controls are added. */
+.story-identity{display:flex;align-items:center;order:-1;gap:8px;min-width:0;flex:1;color:#fff;text-shadow:0 1px 3px #000}
+.story-avatar{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;overflow:hidden;background:#343434;color:#fff;font-weight:750;font-size:.84rem;border:1px solid #ffffff70}
+.story-avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.story-author-info{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0}
+.story-identity .story-author{background:none;color:white;padding:0;border-radius:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-identity .story-age{font-size:.78rem;overflow-wrap:anywhere}
+.story-head .story-circle{width:44px;height:44px}.story-media-nav .story-previous:only-child{margin-left:0;margin-right:auto}.story-media-nav .story-next:only-child{margin-left:auto}
+.story-bottom .reel-caption{text-align:left;font-size:1rem;margin:0 0 14px;overflow-wrap:anywhere}
+.story-composer-options{border:1px solid #454545;border-radius:12px;padding:12px;display:grid;gap:12px}.story-composer-options summary{cursor:pointer;font-weight:600}.story-composer-options[open] summary{margin-bottom:12px}.story-composer-options[open] .field{margin-bottom:12px}
+.story-pick{transform:none}.story-pick-options .story-pick-button{min-height:60px;border-radius:12px}.story-edit .reel-preview :is(img,video){border-radius:12px}.story-edit [data-submit]{min-height:48px}
+@media(max-width:650px){.story-head{gap:5px}}
+/* Immersive Glimmers: dedicated video element, no recording transport. */
+body[data-page=glimmers] main{height:var(--acs-presentation-height);min-height:var(--acs-presentation-height);max-width:540px;padding:0;overflow:hidden;background:#000;isolation:isolate}
+body[data-page=glimmers] #view,body[data-page=glimmers] #view>div,body[data-page=glimmers] .glimmer-immersive{height:100%;width:100%;margin:0;padding:0}
+body[data-page=glimmers] #view{flex:none}
+body[data-page=glimmers] #media-stage{display:none!important}
+/* Whole slides move together, including their controls and captions. */
+.glimmer-immersive{overflow:hidden;isolation:isolate}
+.glimmer-slide{position:absolute;inset:0;display:grid;grid-template-rows:auto auto 1fr;background:#000;isolation:isolate;z-index:2}
+.glimmer-immersive .glimmer-visual{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#000}
+.glimmer-immersive .glimmer-outgoing{pointer-events:none;z-index:1}
+.glimmer-preload-bin{position:absolute;left:-10000px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
+.glimmer-preload-bin :is(img,video){width:1px;height:1px}
+/* A deliberate press-and-hold reveals unobstructed media; a tap or swipe
+   never flashes the controls. Preserve the loading cover and close control. */
+.glimmer-slide:not(.glimmer-waiting)>:is(.story-head,.story-progress,.glimmer-rail,.glimmer-overlay){transition:opacity 180ms ease,visibility 0s}
+.glimmer-slide.glimmer-held:not(.glimmer-waiting)>:is(.story-head,.story-progress,.glimmer-rail,.glimmer-overlay){opacity:0;visibility:hidden;pointer-events:none;transition:opacity 180ms ease,visibility 0s 180ms}
+.glimmer-slide.glimmer-held:not(.glimmer-waiting)>:is(.story-head,.glimmer-rail,.glimmer-overlay) *{pointer-events:none}
+@media(prefers-reduced-motion:reduce){.glimmer-slide:not(.glimmer-waiting)>:is(.story-head,.story-progress,.glimmer-rail,.glimmer-overlay),.glimmer-slide.glimmer-held:not(.glimmer-waiting)>:is(.story-head,.story-progress,.glimmer-rail,.glimmer-overlay){transition:none}}
+.glimmer-slide.glimmer-waiting{background:transparent}
+.glimmer-waiting .glimmer-visual{opacity:0}
+.glimmer-waiting>:is(.story-progress,.glimmer-rail,.glimmer-overlay){visibility:hidden;pointer-events:none}
+.glimmer-immersive .glimmer-waiting>.story-head{z-index:9;background:none;pointer-events:none}
+.glimmer-waiting>.story-head>:not([data-close-glimmer]){visibility:hidden}
+.glimmer-waiting>.story-head>[data-close-glimmer]{pointer-events:auto}
+.glimmer-loading{display:none;position:absolute;inset:0;z-index:8;place-items:center;background:linear-gradient(to bottom,#000 0 var(--acs-top-safe),#000b var(--acs-top-safe) 100%);color:#fff;pointer-events:none}
+.glimmer-waiting .glimmer-loading{display:grid}
+.glimmer-loading-center,.glimmer-loading-status{display:grid;justify-items:center;gap:16px;text-align:center;font-size:.9rem;font-weight:650}
+.glimmer-loading-center>[data-glimmer-start]{pointer-events:auto;color:white;background:#171717;border-color:#ffffff70}
+.glimmer-loading-logo{position:relative;width:70px;height:70px;display:grid;place-items:center;border-radius:50%;background:#161616;box-shadow:0 0 0 1px #e9ba4755}
+.glimmer-loading-logo img{width:48px;height:48px;object-fit:contain;animation:glimmer-logo-pulse 1.45s ease-in-out infinite}
+.glimmer-loading-logo::after{content:"";position:absolute;inset:-6px;border:2px solid #e9ba473d;border-top-color:#e9ba47;border-radius:50%;animation:glimmer-logo-spin 1.15s linear infinite}
+.glimmer-loading>[data-close-glimmer]{position:absolute;top:calc(8px + var(--acs-top-safe));right:10px;pointer-events:auto}
+@keyframes glimmer-logo-pulse{50%{transform:scale(.88);opacity:.68}}
+@keyframes glimmer-logo-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.glimmer-loading-logo img,.glimmer-loading-logo::after{animation:none}}
+.story-avatar img[hidden]{display:none}
+.glimmer-immersive .glimmer-visual :is(video,img){width:100%;height:100%;max-height:none;object-fit:contain;display:block;border-radius:0;touch-action:none}
+.glimmer-immersive .story-head{position:relative;grid-row:1;z-index:3;padding:calc(8px + var(--acs-top-safe)) 10px 12px;margin:0;background:linear-gradient(to bottom,#000 0 var(--acs-top-safe),#000b var(--acs-top-safe),transparent 100%);gap:5px}
+html[data-apple-standalone] .glimmer-immersive .story-head{background:#000}
+.glimmer-immersive .story-progress{position:relative;grid-row:2;margin:0;z-index:5;height:4px;padding-inline:4px;gap:3px;pointer-events:none}
+.glimmer-immersive .glimmer-rail{position:absolute;right:10px;bottom:calc(110px + var(--acs-nav-bottom-safe));display:grid;gap:12px;z-index:4}
+.glimmer-immersive .story-circle{background:#171717;color:#fff;min-width:44px;min-height:44px}
+body[data-page=glimmers] #view-after{position:absolute;z-index:3;bottom:0;left:0;right:0;margin:0;padding:0;pointer-events:none}
+.glimmer-slide .glimmer-overlay{position:absolute;z-index:3;bottom:0;left:0;right:0;pointer-events:none}
+.glimmer-overlay{padding:40px 64px calc(14px + var(--acs-nav-bottom-safe)) 14px;background:linear-gradient(transparent,#000c 45%,#000e);color:white}
+.glimmer-overlay :is(details,input,button,a){pointer-events:auto}
+.glimmer-overlay .reel-caption{margin:6px 0 8px;max-height:4.5em;overflow:auto;pointer-events:auto;text-shadow:0 1px 3px #000}
+.glimmer-extras{max-height:48dvh;overflow:auto;font-size:.9rem}
+.glimmer-extras summary{cursor:pointer;font-weight:600;min-height:30px}
+.glimmer-extras[open]{background:var(--panel);color:var(--ink);border:1px solid var(--line);padding:10px;border-radius:12px}
+.glimmer-overlay .story-actions:empty{display:none}
+@media(min-width:750px){body[data-page=glimmers] main{border-inline:1px solid #333}}
+@media(max-width:360px){
+  .glimmer-immersive .story-head{padding-inline:5px;gap:2px}
+  .story-identity{gap:5px}
+  .story-avatar{width:36px;height:36px}
+  .story-identity .story-author{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+}
+
+/* Keep the visual stable during taps and long presses. */
+.glimmer-immersive .glimmer-visual :is(video,img){user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;transform:none;filter:none}
+.glimmer-immersive [data-glimmer-like][aria-pressed="true"]{color:#ff526b}
+.glimmer-immersive [data-glimmer-like][aria-pressed="true"] svg{fill:currentColor;stroke:currentColor}
+.glimmer-immersive :is([data-glimmer-like],[data-glimmer-comments]){position:relative}
+.glimmer-immersive :is([data-heart-count],[data-comment-count]){position:absolute;inset:auto 0 -7px;color:white;background:#000d;border-radius:10px;font-size:.72rem;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums}
+.glimmer-overlay .story-actions{flex-wrap:wrap}
+.glimmer-overlay .story-actions .button{min-height:44px}
+.glimmer-extras[open] :focus-visible{outline-color:var(--brand)}
+.glimmer-dialog{pointer-events:auto}
+/* Comments rise from the bottom of the viewer, whether opened by a swipe
+   or the comments button. Keep native modal focus and keyboard handling. */
+.glimmer-comments-sheet{
+  position:fixed;inset:auto 0 0;margin:0 auto;width:100%;max-width:540px;
+  border-radius:20px 20px 0 0;padding-bottom:var(--acs-nav-bottom-safe);
+}
+.glimmer-comments-sheet>.dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
+@media(prefers-reduced-motion:no-preference){
+  .glimmer-comments-sheet[open]{animation:glimmer-comments-rise 320ms cubic-bezier(.22,.75,.28,1) both}
+  .glimmer-comments-sheet[open]::backdrop{animation:glimmer-comments-backdrop 320ms ease-out both}
+}
+@keyframes glimmer-comments-rise{from{translate:0 100%}to{translate:0 0}}
+@keyframes glimmer-comments-backdrop{from{opacity:0}to{opacity:1}}
+.glimmer-dialog .dialog-head .button{min-height:44px}
+.glimmer-dialog .dialog-content>[role=status]:empty,.glimmer-dialog .v2-form [role=status]:empty{display:none}
+.glimmer-dialog section+section{margin-top:16px}
+.glimmer-activity-list{list-style:none;margin:5px 0 10px;padding:0}
+.glimmer-activity-list li{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:5px 0;overflow-wrap:anywhere}
+.glimmer-activity-list time{font-size:.78rem;color:var(--muted)}
+.glimmer-activity-avatar{display:grid;place-items:center;width:32px;height:32px;flex:none;overflow:hidden;border-radius:50%;background:var(--surface-muted);font-size:.8rem}
+.glimmer-activity-avatar img{width:100%;height:100%;object-fit:cover}
+.glimmer-activity-avatar svg{width:17px;height:17px}
+
+/* A close gesture reveals the already-rendered profile list beneath the old
+   viewer snapshot. Reduced motion is handled before starting the transition. */
+html[data-glimmer-dismiss]{view-transition-name:none}
+html[data-glimmer-dismiss]::view-transition{clip-path:inset(var(--acs-top-safe) 0 0)}
+html[data-glimmer-dismiss] #page-scroll{view-transition-name:glimmer-content}
+html[data-glimmer-dismiss]::view-transition-group(glimmer-content){animation-duration:240ms}
+html[data-glimmer-dismiss]::view-transition-image-pair(glimmer-content){isolation:auto}
+html[data-glimmer-dismiss]::view-transition-old(glimmer-content){z-index:2;mix-blend-mode:normal;animation:glimmer-dismiss-down 240ms cubic-bezier(.22,.75,.28,1) both}
+html[data-glimmer-dismiss]::view-transition-new(glimmer-content){z-index:1;mix-blend-mode:normal;animation:none}
+html[data-glimmer-dismiss=right]::view-transition-old(glimmer-content){animation-name:glimmer-dismiss-right}
+html[data-glimmer-dismiss=left]::view-transition-old(glimmer-content){animation-name:glimmer-dismiss-left}
+@keyframes glimmer-dismiss-down{to{transform:translateY(100%);opacity:.65}}
+@keyframes glimmer-dismiss-right{to{transform:translateX(100%);opacity:.65}}
+@keyframes glimmer-dismiss-left{to{transform:translateX(-100%);opacity:.65}}
+
+/* Camera-first Glimmer capture. Keep native file pickers as a fallback. */
+.glimmer-camera-pick{position:relative;padding:0;transform:none;display:grid;gap:12px}
+.glimmer-camera-pick[hidden]{display:none}
+.glimmer-camera-stage{position:relative;isolation:isolate;width:100%;height:clamp(260px,calc(var(--acs-presentation-height) - var(--acs-top-safe) - 170px),720px);overflow:hidden;border-radius:18px;background:#141414;touch-action:none}
+.glimmer-camera-stage[hidden]{display:none}
+.glimmer-camera-stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.glimmer-camera-stage canvas{position:relative;width:100%;height:100%;display:block;object-fit:contain}
+.camera-zoom{position:absolute;z-index:1;top:14px;left:50%;transform:translateX(-50%);padding:6px 10px;border-radius:999px;background:#000a;color:#fff;font-size:.85rem}
+.camera-controls{position:absolute;z-index:1;inset:auto 0 0;padding:24px 12px 18px;background:linear-gradient(transparent,#000b);display:grid;gap:10px;justify-items:center;color:white}
+.camera-controls>[data-camera-hint]{font-size:.82rem;font-weight:650;text-shadow:0 1px 4px #000}
+.camera-actions{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;width:min(100%,300px)}
+.camera-shutter{grid-column:2;width:76px;height:76px;border:4px solid white;border-radius:50%;background:#fff;box-shadow:inset 0 0 0 4px #111;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.camera-shutter:disabled{opacity:.5}
+.camera-shutter:active{background:#e6e6e6}
+.is-recording .camera-shutter{background:#f44;box-shadow:inset 0 0 0 8px #111;border-color:#f44}
+.is-recording.is-locked .camera-shutter{display:grid;place-items:center;background:#111;box-shadow:none}
+.is-recording.is-locked .camera-shutter::after{content:"";width:28px;height:28px;border-radius:5px;background:#f44}
+.camera-gallery,.camera-flip,.camera-dual{min-height:44px;min-width:44px;display:flex;align-items:center;justify-content:center;gap:4px;border:1px solid #ffffff60;border-radius:12px;color:white;background:#111c;font-size:.83rem;font-weight:650}
+.camera-flip{grid-column:3;justify-self:center;width:64px;padding:7px}
+.camera-flip svg,.camera-dual svg{width:23px;height:23px;flex:none}
+.camera-dual{position:absolute;top:12px;left:12px;z-index:2;flex-direction:column;gap:1px;padding:4px;line-height:1.1}
+.camera-dual[aria-pressed=true]{background:#e9ba47;color:#161616;border-color:#e9ba47}
+.camera-flip:disabled,.camera-dual:disabled{opacity:.45}
+.camera-gallery{position:relative;grid-column:1;justify-self:center;flex-direction:column;gap:2px;padding:5px 7px;overflow:hidden;cursor:pointer}
+.camera-gallery svg{width:21px;height:21px}
+.camera-gallery input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.camera-gallery:focus-within{outline:2px solid white;outline-offset:2px}
+.camera-gallery:has(input:disabled){opacity:.5;pointer-events:none}
+.glimmer-camera-pick:has(.glimmer-camera-stage[hidden]) .camera-gallery{position:relative;justify-self:end;grid-column:auto}
+.glimmer-camera-pick .story-pick-options[hidden]{display:none}
+.glimmer-camera-pick .story-pick-options{width:100%}
+.glimmer-camera-pick .story-pick-options>[data-camera-retry]{grid-column:1/-1}
+.glimmer-camera-pick p{margin:0}
+/* Reserve space for the loading and microphone status so the camera does not move. */
+.reel-composer:has(.glimmer-camera-pick:not([hidden]))>.story-status{min-height:3.1em}
+
+/* Full-screen camera: the live feed fills the screen (the Glimmer column on wide screens), with the close button,
+   status and controls floating over it. The recording is cropped to the same shape, so it matches the preview. */
+.story-create:has(.glimmer-camera-stage:not([hidden])) .story-head{position:fixed;z-index:3;top:0;left:0;right:0;max-width:640px;margin:0 auto;padding:calc(10px + var(--acs-top-safe)) 12px 18px;background:linear-gradient(#0008,transparent);pointer-events:none}
+.story-create:has(.glimmer-camera-stage:not([hidden])) .story-head>*{pointer-events:auto}
+.story-create:has(.glimmer-camera-stage:not([hidden])) .story-head h2{text-shadow:0 1px 4px #000}
+.glimmer-camera-stage{position:fixed;z-index:2;top:0;left:0;right:0;width:auto;max-width:640px;height:var(--acs-presentation-height);margin:0 auto;border-radius:0}
+.glimmer-camera-stage canvas{object-fit:cover}
+.glimmer-camera-stage .camera-zoom{top:calc(var(--acs-top-safe) + 66px)}
+.glimmer-camera-stage .camera-dual{top:calc(var(--acs-top-safe) + 62px)}
+.glimmer-camera-stage .camera-controls{padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+.camera-note{font-size:.75rem;color:#ffffffc0;text-shadow:0 1px 3px #000}
+.glimmer-camera-stage:not([hidden])~p{display:none}
+.reel-composer:has(.glimmer-camera-stage:not([hidden]))>.story-status{position:fixed;z-index:3;left:0;right:0;top:calc(var(--acs-top-safe) + 104px);max-width:min(560px,calc(100% - 32px));min-height:0;margin:0 auto;text-shadow:0 1px 4px #000;color:#fff;pointer-events:none}
+.reel-composer:has(.glimmer-camera-stage:not([hidden]))>.story-status:empty{display:none}

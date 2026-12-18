@@ -1,0 +1,36 @@
+name = "atlcs-staging"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "node scripts/write-version.mjs"
+
+[vars]
+GLIMMER_CLEANUP_MODE = "dry-run"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/assets/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "atlcs-staging"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "drizzle"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "atlcs-media-staging"
+
+# Leave the Worker unrouted until its Cloudflare Access policy is verified.
+# [[routes]]
+# pattern = "staging.example.com"
+# custom_domain = true
+
+# Derived public Songbase catalog; isolated from private media and media backups.
+[[r2_buckets]]
+binding = "SONGBASE_BUCKET"
+bucket_name = "atlcs-songbase-staging"

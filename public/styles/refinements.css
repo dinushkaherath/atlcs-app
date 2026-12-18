@@ -1,0 +1,726 @@
+/* Hub 2.1 refinements */
+:root{--light:#c49b35;--focus:#9a7323}
+:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+/* Routes move focus to the main landmark for navigation and screen readers. */
+#main:focus{outline:none}
+.mobile-nav .nav-item[aria-current=page]{background:var(--surface-muted);color:var(--ink);box-shadow:inset 0 3px var(--light)}
+.daily{padding:clamp(16px,3vw,28px)}.daily h1{font-size:clamp(1.8rem,calc(5vw * var(--app-text-scale,1)),2.8rem)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
+@media(max-width:760px){.header-actions{gap:5px}.mobile-nav .nav-item{min-height:46px}.mobile-brand{min-width:0}.mobile-brand>a:last-child{overflow:hidden;text-overflow:ellipsis}.header-actions .icon-button{min-width:38px;width:38px;height:38px}}
+
+/* The document never scrolls. The app chrome participates in a single
+   viewport-height layout, with only the middle row actually scrolling. */
+:root{--hub-header-height:calc(58px + var(--acs-top-safe))}
+html:has(.shell),body:has(.shell){height:100%;width:100%;overflow:hidden;overscroll-behavior:none}
+/* One opaque surface supplies both the safe area and the browser tint.
+   The Glimmer profile list and community access screens use the ordinary header. */
+html:has(.shell){--acs-status-color:var(--panel);background:var(--acs-status-color)}
+html:has(body:is([data-page=glimmers],[data-page=new-glimmer])){--acs-status-color:#000000;color-scheme:dark}
+html[data-apple-standalone] body:has(.shell){background:var(--acs-status-color)}
+.glimmer-status-surface{display:none}
+/* Safari samples a full-width fixed or sticky edge. Give it an opaque
+   element taller than 10px even when iOS reports no top safe-area inset. */
+html[data-apple-standalone]:has(body:is([data-page=glimmers],[data-page=new-glimmer])){
+  --acs-top-safe:max(16px,var(--acs-safe-area-top));
+}
+html[data-apple-standalone] body:is([data-page=glimmers],[data-page=new-glimmer]) .glimmer-status-surface{
+  display:block;position:fixed;inset:0 0 auto;height:var(--acs-top-safe);
+  z-index:var(--acs-layer-chrome);background:var(--acs-status-color);pointer-events:none
+}
+/* Anchor the shell to the document origin so rotating does not leave the
+   entire touch surface on a separately positioned fixed body. */
+body:has(.shell){position:relative;margin:0;overflow:clip}
+:where(html[data-apple-standalone]) .shell{background:var(--bg)}
+.shell{position:absolute;inset:var(--keyboard-top,0px) 0 auto;display:flex;flex-direction:column;height:var(--acs-presentation-height);overflow:clip;isolation:isolate}
+/* Sticky exposes the opaque, viewport-attached edge to Safari while retaining its shell row. */
+.topbar{position:sticky;top:0;flex:none;height:var(--hub-header-height);z-index:var(--acs-layer-chrome);padding-top:var(--acs-top-safe);padding-inline:max(clamp(18px,3vw,42px),env(safe-area-inset-left)) max(clamp(18px,3vw,42px),env(safe-area-inset-right))}
+/* Keep the header in its own opaque, non-scrolling shell row. */
+.topbar{background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}
+#page-scroll{flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scroll-padding:8px 0 24px}
+#page-scroll > main{min-height:100%;padding-bottom:24px}
+@media(max-width:760px){
+  :root{--hub-header-height:calc(52px + var(--acs-top-safe))}
+  .topbar{min-height:var(--hub-header-height);padding-top:calc(6px + var(--acs-top-safe));padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
+}
+html[data-keyboard-open]:not([data-keyboard-modal]) .shell > :is(.mobile-nav,.staff-list-tabs,.mini){display:none!important}
+html[data-keyboard-modal-compact] .shell > :is(.mobile-nav,.staff-list-tabs,.mini){display:none!important}
+/* Give the chat history the header row while keeping the status bar inset. */
+:is(html[data-keyboard-open]:not([data-keyboard-modal]),html[data-keyboard-modal-compact])
+  .shell:has(#view > :not([hidden]) > .direct-thread > .conversation){padding-block-start:var(--acs-top-safe)}
+:is(html[data-keyboard-open]:not([data-keyboard-modal]),html[data-keyboard-modal-compact])
+  .shell:has(#view > :not([hidden]) > .direct-thread > .conversation) > .topbar{display:none}
+/* Safari can pan the visual viewport to a focused field. Keep the app at
+   the same screen position instead of allowing the entire shell to pan.
+   With a modal, retain its pre-keyboard height and underlying scrollports. */
+html:not([data-keyboard-open]) .shell{height:var(--acs-modal-resting-height,var(--acs-presentation-height))}
+html[data-keyboard-modal] .shell{height:var(--keyboard-background-height,var(--acs-app-height))}
+body:is([data-page=glimmers],[data-page=new-glimmer]) #page-scroll{scroll-padding:0}
+body:is([data-page=glimmers],[data-page=new-glimmer]) #page-scroll > main{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+body[data-page=glimmers] #page-scroll > main{padding:0;min-height:100%}
+/* The Glimmer browse panel fills the shell content row, not just its rings.
+   Keep the share action above the dock while profiles scroll independently. */
+body[data-page=glimmers-feed] #page-scroll:has(.glimmer-feed){overflow:clip}
+body[data-page=glimmers-feed] #main:has(.glimmer-feed){height:100%;padding-bottom:0}
+body[data-page=glimmers-feed] #view:has(.glimmer-feed),
+body[data-page=glimmers-feed] #view > :not([hidden]):has(> .glimmer-feed){height:100%}
+
+/* Dedicated content panels fill their row; their own internal scrollports
+   handle history. No calculated viewport offsets or fixed chat chrome. */
+/* Clip, rather than hide, the outer scrollport so WebKit cannot scroll it
+   programmatically to a focused composer/search field. */
+#page-scroll:has(#view > :not([hidden]) > :is(.messages-inbox,.direct-thread)){display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);overflow:clip}
+#page-scroll:has(#view > :not([hidden]) > :is(.messages-inbox,.direct-thread)) > main{
+  display:flex;flex-direction:column;height:auto;min-height:0;width:100%;padding-bottom:8px;overflow:clip;
+}
+#view:has(> :not([hidden]) > :is(.messages-inbox,.direct-thread)){flex:1;min-height:0;position:relative}
+#view > :not([hidden]):has(> :is(.messages-inbox,.direct-thread)){height:100%;min-height:0}
+#view > :not([hidden]) > .messages-inbox{height:100%}
+
+.startup-status{margin:12px 0;min-height:80px;display:grid;align-items:center}
+
+/* Keyboard focus in full-screen Glimmers. */
+.story-circle:focus-visible,.story-step:focus-visible{outline:2px solid #f9e1a0;outline-offset:2px}
+.story-pause{font-weight:700}
+.story-author{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-age{flex-shrink:0}
+
+
+.recording-heading .page-heading h1{font-size:clamp(1.65rem,calc(4vw * var(--app-text-scale,1)),2.65rem);overflow-wrap:anywhere}
+.recording-heading .back{margin-bottom:8px}
+.recording-heading .page-heading{margin-bottom:12px}
+
+/* Keep long media descriptions compact in cards and recording lists. */
+:is(.list-row,.collection):is([href^="#play/"],[href^="#series/"],[href^="#collections/"]) p.muted{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;
+}
+
+.player-stage{--play-accent:#f0cb75;color-scheme:dark}
+.player-surface{position:relative}
+.player-surface video{display:block;width:100%;max-height:65svh;aspect-ratio:16/9;object-fit:contain}
+.player-stage[data-presentation=recording] .player-surface video{cursor:pointer}
+.audio-stage{display:flex;align-items:center;gap:clamp(12px,3vw,30px);min-height:138px;padding:clamp(15px,4vw,32px);
+  background:linear-gradient(115deg,#383025,#22201d 58%,#191918)}
+.audio-stage img{width:clamp(66px,17vw,124px);aspect-ratio:1;object-fit:cover;border-radius:10px;background:#343331;flex:none}
+.audio-stage img:not([src]){display:none}
+.audio-stage p{color:var(--play-accent);font-size:.8rem;font-weight:700;margin-bottom:3px}
+.audio-stage strong{display:block;font-family:Manrope,system-ui,sans-serif;font-size:clamp(1.08rem,calc(3vw * var(--app-text-scale,1)),1.8rem);line-height:1.2;overflow-wrap:anywhere}
+
+.playback-panel{display:grid;gap:6px;padding:8px 14px 11px;border-top:1px solid #ffffff17;background:#22221f}
+.playback-timeline{display:grid;grid-template-columns:var(--timeline-clock,4ch) minmax(0,1fr) var(--timeline-clock,4ch);gap:10px;align-items:center}
+.playback-timeline span{min-width:3.4ch;color:#e1ded4;font-size:.8rem;font-variant-numeric:tabular-nums}
+.playback-timeline span:last-child{text-align:right}
+.playback-seek{appearance:none;width:100%;min-width:0;height:28px;margin:0;background:transparent;cursor:pointer;touch-action:pan-y}
+.playback-seek:disabled{cursor:default;opacity:.55}
+.playback-seek::-webkit-slider-runnable-track{height:5px;border-radius:12px;background:linear-gradient(to right,var(--play-accent) 0 var(--played),#8b8474 var(--played) var(--buffered),#57554e var(--buffered) 100%)}
+.playback-seek::-moz-range-track{height:5px;border-radius:12px;background:linear-gradient(to right,var(--play-accent) 0 var(--played),#8b8474 var(--played) var(--buffered),#57554e var(--buffered) 100%)}
+.playback-seek::-webkit-slider-thumb{appearance:none;height:15px;width:15px;margin-top:-5px;border-radius:50%;background:var(--play-accent)}
+.playback-seek::-moz-range-thumb{height:15px;width:15px;border:0;border-radius:50%;background:var(--play-accent)}
+.playback-actions{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:7px;min-width:0}
+.playback-actions>div{display:flex;align-items:center;gap:5px;min-width:0}
+.playback-display{justify-content:flex-end;flex-wrap:wrap}
+.playback-actions .icon-button{padding:0;width:38px;min-width:38px;height:38px;color:#f5f2e9;background:transparent;border-color:transparent}
+.playback-actions .icon-button:hover{background:#ffffff1f}
+.playback-actions .icon-button:focus-visible,.playback-panel :is(input,select):focus-visible{outline-color:var(--play-accent)}
+.playback-actions [data-player=toggle]{width:46px;height:46px;color:#22221f;background:var(--play-accent)}
+.playback-actions [data-player=toggle]:hover{background:#ffe0a0}
+.playback-actions [data-player=toggle] svg{width:24px;height:24px}
+.player-skip{font-variant-numeric:tabular-nums;font-size:.76rem;font-weight:750;gap:1px}
+.player-skip svg{width:12px;height:12px}
+.playback-volume input{width:clamp(35px,8vw,86px);margin:0;accent-color:var(--play-accent);cursor:pointer}
+.playback-speed{min-width:50px;height:33px;padding:0 4px;border:1px solid #706d63;border-radius:8px;background:#2d2c28;color:#fff;font-weight:700;font-size:.8rem}
+.playback-feedback{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#e1ded4;font-size:.82rem}
+.playback-feedback button{border:0;background:transparent;color:var(--play-accent);padding:6px 0;text-decoration:underline}
+
+.player-stage:fullscreen{width:100%;height:100%;max-width:none!important;display:flex;flex-direction:column;border-radius:0;background:#111}
+.player-stage:fullscreen .player-surface{flex:1;min-height:0}
+.player-stage:fullscreen video{width:100%;height:100%;max-height:none;aspect-ratio:auto}
+.player-stage:fullscreen .playback-panel{flex:none}
+.player-stage[data-presentation=glimmer] .playback-panel{display:none}
+.player-stage[data-presentation=glimmer] :is(.player-surface,video){height:100%;width:100%;max-height:none;aspect-ratio:auto;background:transparent}
+
+.recording-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0}
+.recording-tools .icon-button{color:var(--ink);background:var(--panel);padding:0}
+.recording-tools [aria-pressed=true]{background:var(--surface-muted);border-color:var(--muted)}
+.recording-tools [data-player=favorite][aria-pressed=true] svg{fill:var(--brand);stroke:var(--brand)}
+.playback-modes{display:flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:999px}
+.playback-modes .icon-button{min-width:34px;height:34px;border-color:transparent}
+.playback-bookmarks{position:relative}
+.playback-bookmarks summary,.recording-transcript summary{cursor:pointer;font-weight:750}
+.playback-bookmarks summary{padding:8px 6px;font-size:.85rem}
+.playback-bookmarks [data-player-bookmarks]{position:absolute;z-index:3;top:100%;left:0;width:max-content;min-width:145px;max-height:240px;overflow:auto;padding:8px;
+  border-radius:10px;border:1px solid var(--line);background:var(--panel);box-shadow:0 5px 16px #0002}
+.playback-bookmarks ul{list-style:none;margin:0;padding:0;display:grid;gap:5px}
+.playback-bookmarks li{display:flex;gap:5px;justify-content:space-between}
+.playback-bookmarks p{font-size:.85rem}
+.playback-sleep{display:flex;align-items:center;gap:5px;margin-left:auto;font-size:.85rem;font-weight:650}
+.playback-sleep select{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:5px;font-size:.85rem}
+.recording-transcript{margin-top:12px}
+.recording-transcript p{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.mini{background:#22221f;overflow:hidden}
+.mini progress{position:absolute;inset:auto 0 0;width:100%;height:3px;appearance:none;border:0;background:#55534c}
+.mini progress::-webkit-progress-bar{background:#55534c}
+.mini progress::-webkit-progress-value{background:#f0cb75}
+.mini progress::-moz-progress-bar{background:#f0cb75}
+.mini{gap:7px}
+.mini .player-skip{gap:0}
+@media (pointer:coarse),(max-width:540px){.playback-volume input{display:none}}
+@media(max-width:420px){
+  .playback-panel{padding:6px 8px 9px}
+  .playback-actions{gap:3px}
+  .playback-actions>div{gap:2px}
+  .playback-display .icon-button{width:32px;min-width:32px}
+  .playback-sleep{margin-left:0}
+  .playback-bookmarks [data-player-bookmarks]{left:auto;right:0}
+  .mini .player-skip{display:none}
+}
+@media(max-width:345px){
+  .playback-actions{grid-template-columns:auto auto 1fr}
+  .playback-actions .player-skip{width:33px;min-width:33px}
+}
+
+/* Keep all five transport buttons visible on narrow recording players. */
+@media(max-width:640px){
+  .playback-actions{grid-template-columns:1fr 1fr;gap:5px}
+  .playback-actions .playback-transport{grid-column:1/-1;grid-row:1;justify-content:center;gap:4px}
+  .playback-actions .player-skip{width:40px;min-width:40px;height:44px}
+  .playback-actions .playback-volume{grid-column:1;grid-row:2}
+  .playback-actions .playback-display{grid-column:2;grid-row:2}
+}
+
+/* Bible reader: compact persistent navigation and focused reading surface. */
+.get-rooted-today,.bible-reader{max-width:800px;margin-inline:auto}
+.bible-reader{--bible-controls-bottom:calc(var(--acs-content-bottom) + 8px);padding:clamp(12px,2.6vw,26px);overflow:visible}
+.bible-toolbar{position:sticky;top:0;z-index:var(--acs-layer-sticky);background:var(--panel);padding:8px 0;border-bottom:1px solid var(--line)}
+.bible-navigation{display:grid;grid-template-columns:minmax(0,1fr) repeat(4,44px);gap:6px;align-items:center}
+.bible-navigation .button{min-height:44px;padding:6px;min-width:0;display:flex;align-items:center;justify-content:center}
+.bible-navigation .bible-reference{justify-content:space-between;padding-inline:12px;font-weight:750;gap:6px;text-align:left}
+.bible-reference span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bible-arrow{font-size:1.5rem;line-height:1}
+.bible-secondary{display:flex;align-items:center;gap:8px;margin:8px 0 14px}
+.bible-secondary [data-bible-fullscreen]{flex:none;width:44px;min-width:44px;height:44px}
+:root[data-hand=left] .bible-secondary [data-bible-fullscreen]{order:-1}
+.bible-version{position:relative;display:inline-flex;align-items:center;justify-content:space-between;gap:10px;min-height:40px;padding-inline:8px;border:1px solid var(--line);border-radius:var(--control-radius);background-color:var(--panel);font-size:.85rem;font-weight:500}
+.bible-version select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.bible-version:has(select:enabled:hover){border-color:var(--muted)}
+.bible-version:has(select:focus-visible){outline:2px solid var(--focus);outline-offset:3px}
+.bible-version:has(select:disabled){opacity:.65}
+.bible-saved-button{flex:none;min-height:40px;margin-inline-start:auto;white-space:nowrap}
+.bible-reader #verses{scroll-margin-top:74px;margin-top:14px}
+.bible-reader #verses h2{margin:0 0 18px;text-align:center;font-size:1.5rem;letter-spacing:-.025em}
+.bible-reader #verses p[data-verse-number]{font-size:var(--verse-size,1.125rem);line-height:var(--verse-line-height,1.85);-webkit-tap-highlight-color:transparent}
+.bible-reader #verses>p{margin:0;padding:8px 5px 8px 2em;position:relative;border-radius:8px;overflow-wrap:break-word}
+.bible-reader #verses>p>sup{position:absolute;left:4px;top:13px;width:2em;text-align:left}
+.bible-verse-reference{display:none}
+.bible-verse-number,.bible-verse-reference{font-weight:inherit}
+.bible-reader #verses>p.bible-target{outline:2px solid var(--brand);outline-offset:-2px}
+.bible-reader #verses>p{scroll-margin-top:calc(var(--hub-header-height) + 142px)}
+.bible-reader #verses .verse-selected{background:var(--surface-muted);box-shadow:inset 0 0 0 2px var(--brand)}
+.bible-reader #verses .verse-selected.verse-highlight{background:#e9ba4740}
+.bible-actions{
+  position:fixed;z-index:var(--acs-layer-control);left:12px;right:12px;bottom:calc(var(--bible-controls-bottom));
+  max-width:328px;margin-inline:auto;padding:2px 4px;overflow-wrap:anywhere;
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--control-radius);box-shadow:0 4px 16px #0003;
+}
+.bible-reader.is-reading-plan .bible-actions{bottom:calc(var(--bible-controls-bottom) + var(--bible-completion-space,52px))}
+.bible-selection-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-inline:5px}
+.bible-selection-summary{flex:1;min-width:0;font-size:.75rem;line-height:1.25}
+.bible-selection-summary strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bible-selection-summary p{color:var(--muted);font-size:inherit;line-height:inherit}
+.bible-selection-heading .button{flex:none}
+.bible-selection-actions{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.bible-actions .button{min-width:0;min-height:34px;padding:2px}
+.bible-actions .button svg{width:18px;height:18px}
+.bible-actions .is-applied{background:var(--surface-muted);color:var(--ink);box-shadow:inset 0 -2px var(--brand)}
+@media(pointer:coarse){.bible-actions .button{min-height:44px}}
+.offline-download-options{margin-block:12px}
+.offline-download-options .field{max-width:320px;margin-block:10px}
+.offline-download-options [role=status]{overflow-wrap:anywhere;margin-block:10px 0}
+.offline-download-options [role=status]:empty{display:none}
+.offline-download-progress{width:100%;margin-top:10px;accent-color:var(--brand)}
+.offline-download-collection{overflow-wrap:anywhere}
+.bible-reader:has(.bible-actions:not([hidden])){--bible-selection-space:96px}
+.bible-reader:has(.bible-completion-controls:not([hidden])){--bible-completion-reserve:var(--bible-completion-space,52px)}
+.bible-reader:has(:is(.bible-actions,.bible-completion-controls):not([hidden])){
+  padding-bottom:calc(var(--bible-completion-reserve,0px) + var(--bible-selection-space,0px) + 12px)
+}
+.bible-reader:has(.bible-actions:not([hidden])) [data-verse-number]{
+  scroll-margin-bottom:calc(var(--bible-controls-bottom) + var(--bible-completion-reserve,0px) + var(--bible-selection-space))
+}
+.bible-completion-controls{
+  position:absolute;z-index:var(--acs-layer-control);right:max(16px,env(safe-area-inset-right));bottom:calc(var(--bible-controls-bottom));
+  display:grid;justify-items:end;gap:8px;max-width:calc(100% - 32px);
+}
+.bible-plan-navigation{display:flex;justify-content:flex-end;gap:8px}
+.bible-plan-navigation .icon-button{width:44px;height:44px;box-shadow:0 4px 16px #0003}
+.bible-completion-controls .button{min-height:44px;border-radius:999px;box-shadow:0 4px 16px #0003}
+
+@media(max-width:760px){
+  .bible-actions{left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right))}
+}
+.bible-reader .reader-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bible-reader .reader-steps .button{min-height:44px;white-space:normal}
+
+/* A separate scrollport keeps the chapter and its real verse controls live
+   while the app shell is hidden. The same appearance preferences scale up. */
+html:has(.bible-fullscreen[open]){overflow:hidden;overscroll-behavior:none}
+.bible-fullscreen{
+
+  border:0;border-radius:0;box-sizing:border-box;overflow:hidden;background:var(--panel);color:var(--ink);
+  padding:max(8px,var(--acs-top-safe)) max(12px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+.bible-fullscreen[open]{display:flex;flex-direction:column}
+.bible-fullscreen .bible-reader{
+  --bible-controls-bottom:max(12px,env(safe-area-inset-bottom));
+  display:flex;flex-direction:column;flex:1;min-height:0;width:100%;max-width:none;
+  margin:0;padding:0!important;border:0;border-radius:0;box-shadow:none;overflow:hidden;
+}
+.bible-fullscreen .bible-toolbar{display:none}
+.bible-fullscreen .bible-secondary{
+  position:absolute;z-index:5;inset-block-start:max(8px,var(--acs-top-safe));
+  inset-inline-end:max(12px,env(safe-area-inset-right));margin:0;gap:6px;pointer-events:none;
+}
+.bible-fullscreen .bible-secondary>:is(.bible-version,[data-bible-fullscreen]){
+  pointer-events:auto;box-shadow:0 2px 12px #0003;background:var(--panel);
+}
+.bible-fullscreen .bible-secondary [data-saved]{display:none}
+:root[data-hand=left] .bible-fullscreen .bible-secondary{
+  inset-inline-end:auto;inset-inline-start:max(12px,env(safe-area-inset-left));
+}
+.bible-fullscreen .bible-reader #verses{
+  flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;
+  margin:0;scroll-margin:0;scroll-padding-block:12px;
+  padding:calc(12px + var(--bible-center-before,0px)) clamp(0px,1vw,12px)
+    calc(12px + var(--bible-center-after,0px));
+}
+.bible-fullscreen .bible-reader #verses p[data-verse-number]{
+  font-size:clamp(calc(var(--verse-size,1.125rem)*1.2),calc(var(--verse-size,1.125rem) + 1.4vw),calc(var(--verse-size,1.125rem)*2.5));
+  scroll-margin:0;cursor:pointer;
+  display:block;padding:8px 2px;
+}
+.bible-fullscreen .bible-reader #verses,.bible-fullscreen .bible-reader #verses *{-webkit-user-select:none;user-select:none}
+.bible-fullscreen .bible-reader #verses>p.bible-target:not(:focus-visible){outline:none}
+/* References lead the verse inline, with continuation lines flush to the
+   paragraph's left edge rather than aligned to a separate text column. */
+.bible-fullscreen .bible-reader #verses p[data-verse-number]>sup{
+  display:inline;position:static;width:auto;
+  font:inherit;font-weight:800;vertical-align:baseline;white-space:nowrap;
+  margin-inline-end:.35em;
+}
+.bible-fullscreen .bible-reader.is-reading-plan #verses{display:block}
+.bible-fullscreen .bible-verse-number{display:none}
+.bible-fullscreen .bible-verse-reference{display:inline}
+.bible-fullscreen .bible-reader #verses h2{display:none}
+.bible-fullscreen .bible-reader .reader-steps,
+.bible-fullscreen .bible-reader .bible-completion-controls,
+.bible-fullscreen .bible-plan-intro,
+.bible-fullscreen .is-reading-plan .bible-plan-chapter:not(.bible-presented-chapter){display:none}
+
+.bible-dialog{width:min(580px,calc(100% - 24px));max-width:none;max-height:min(82dvh,760px);overflow:auto;padding:clamp(12px,3vw,22px);box-sizing:border-box}
+.bible-dialog-header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.bible-dialog-header h2{margin:0;font-size:1.25rem}
+.bible-pronunciations{width:100%;border-collapse:collapse;text-align:start;font-size:.9rem}
+.bible-pronunciations caption{text-align:start;font-weight:700;margin-block:0 6px}
+.bible-pronunciations :is(th,td){text-align:start;vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.bible-pronunciations th[scope=row]{width:42%;font-weight:600}
+.bible-pronunciations thead{background:var(--surface-muted)}
+.bible-pronunciations+.bible-pronunciations{margin-top:16px}
+.bible-testaments{display:grid;grid-template-columns:auto 1fr 1fr;gap:6px;margin-bottom:12px}
+.bible-testaments .button{padding:8px 5px;min-height:44px;font-size:.8rem;white-space:normal}
+.bible-book-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:24vh;overflow:auto;margin:10px 0 14px;padding:2px}
+.bible-book-list .button{white-space:normal;text-align:left;justify-content:flex-start;min-height:44px;padding:8px;font-size:.85rem}
+.bible-chapter-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.bible-chapter-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:6px;max-height:30vh;overflow:auto;padding:2px}
+.bible-chapter-grid .button{min-height:44px;padding:4px}
+.bible-dialog button[aria-pressed=true]{border-color:var(--brand);background:var(--surface-muted);color:var(--ink);box-shadow:inset 0 0 0 1px var(--brand)}
+.bible-reader .bible-complete[aria-pressed=true]{border-color:var(--brand);background:var(--panel);color:var(--ink)}
+.bible-dialog [data-bible-search-form]{display:grid;gap:8px}
+.bible-search-results{display:grid;gap:6px;margin-top:10px}
+.bible-result{display:grid;gap:5px;width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:var(--control-radius);padding:12px;cursor:pointer;overflow-wrap:anywhere}
+.bible-result strong{font-size:.85rem;color:var(--brand-hover)}
+.bible-result span{line-height:1.5}
+.bible-result:hover{background:var(--surface-muted)}
+.saved-verse-filters{display:flex;flex-wrap:wrap;gap:5px}
+.saved-verse-filters .button{min-height:38px;padding-inline:9px}
+.saved-verse-result small{font-size:.75rem}
+.saved-verse-excerpt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--muted);font-size:.85rem}
+@media(min-width:600px){.bible-book-list{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.bible-dialog-header .button{min-height:44px}
+.bible-settings-fields{display:grid;gap:12px}
+.text-size-controls{display:flex;flex-wrap:wrap;align-items:center;min-width:0;gap:10px;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:var(--control-radius)}
+.text-size-controls .outline{min-width:44px;min-height:44px;font-size:1.15rem}
+.text-size-controls output{min-width:4em;text-align:center;font-variant-numeric:tabular-nums}
+.app-text-size{margin-top:12px}
+.app-text-size button[aria-disabled=true]{opacity:.5;cursor:default}
+.bible-compare-options{min-width:0;margin:0 0 16px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--control-radius)}
+.bible-compare-options>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:6px}
+.bible-compare-options .button{min-height:44px;padding-inline:6px}
+.bible-compare-options .button[aria-pressed=true]{background:var(--brand);color:var(--on-brand)}
+.bible-compare-results{display:grid;gap:16px}
+.bible-compare-results dl{margin:6px 0 0}
+.bible-compare-results dt{font-size:.8rem;font-weight:750;color:var(--muted)}
+.bible-compare-results dd{margin:2px 0 8px;line-height:1.55;overflow-wrap:anywhere}
+.bible-compare-results dd:last-child{margin-bottom:0}
+
+.action-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  padding: 1rem;
+  border-radius: 1rem;
+}
+.action-dialog form > p { margin: 0; }
+.action-dialog[data-sign-in-push-prompt] [role=status]:empty{display:none}
+.action-dialog[data-sign-in-push-prompt] .form-actions{flex-wrap:wrap}
+.action-dialog .form-actions { justify-content: flex-end; }
+[data-share-chats] .messages-list { max-height: min(19rem, 42dvh); overflow-y: auto; }
+[data-share-chats] [role=status] { margin: 0; color: var(--muted); }
+[data-share-chats] [role=status]:empty { display: none; }
+
+.youtube-stage:not([hidden]){width:100%;aspect-ratio:16/9;min-height:200px;background:#000;}
+.youtube-stage iframe{display:block;width:100%;height:100%;min-height:200px;border:0;}
+.player-surface>video[hidden],.youtube-stage[hidden]{display:none;}
+
+/* Reading-plan selector and complete multi-chapter daily readings. */
+.reading-page-actions{--plan-control-size:max(44px,2.5rem);display:flex;align-items:stretch;gap:6px;min-width:0}
+.reading-plan-picker{position:relative;display:grid;min-width:0;max-width:min(46vw,18rem)}
+.reading-plan-picker::after{content:"";position:absolute;inset-inline-end:12px;top:50%;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-70%) rotate(45deg);pointer-events:none}
+.reading-plan-picker select{appearance:none;width:100%;min-width:0;min-height:var(--plan-control-size);padding:5px 26px 5px 10px;border:1px solid var(--line);border-radius:var(--control-radius);background:var(--panel);color:var(--ink);font:inherit;font-size:.86rem;font-weight:650;text-overflow:ellipsis}
+.reading-page-actions .button{flex:none;min-height:var(--plan-control-size);white-space:nowrap}
+.plan-add-button{width:var(--plan-control-size);padding:0}
+.reading-plan-editor h2{margin:0}
+.reading-plan-editor :is(.plan-weekdays,.plan-section){min-width:0;margin:0;padding:10px;border:1px solid var(--line);border-radius:var(--control-radius)}
+.plan-weekdays .day-picker{display:grid;grid-template-columns:repeat(7,minmax(0,44px))}
+.plan-weekdays .day-picker span{min-height:0;aspect-ratio:1;padding:0;border-radius:50%}
+.plan-range{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,7rem);gap:8px 12px}
+.reading-plan-editor [data-plan-error]{margin:0}
+.bible-reader.is-reading-plan #verses{display:grid;gap:18px}
+.bible-plan-intro{display:grid;gap:5px;padding:2px 0 10px;border-bottom:1px solid var(--line)}
+.bible-plan-intro .eyebrow{margin:0;font-size:.72rem;letter-spacing:.07em;color:var(--muted)}
+.bible-plan-intro strong{font-size:1rem}
+.bible-plan-chapter{min-width:0;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.bible-plan-chapter h2{margin:0 0 12px;text-align:center;font-size:1.4rem;letter-spacing:-.025em}
+.bible-reader .bible-plan-verses>p{
+  display:grid;grid-template-columns:1.5em minmax(0,1fr);column-gap:.5em;align-items:baseline;
+  margin:0;padding:8px 5px;border-radius:8px;overflow-wrap:break-word;
+  cursor:pointer;
+  scroll-margin-top:calc(var(--hub-header-height) + 142px)
+}
+.bible-reader .bible-plan-verses>p>sup{width:auto}
+.bible-reader.hide-verse-numbers #verses>p{padding-inline-start:5px}
+.bible-reader.hide-verse-numbers .bible-plan-verses>p{grid-template-columns:minmax(0,1fr)}
+.bible-reader.hide-verse-numbers p[data-verse-number]>sup{display:none}
+@media(max-width:480px){
+  .reading-page-actions{gap:5px}
+}
+@media(max-width:480px),(min-width:820px){
+  .reading-page-actions .bible-ebooks-button{padding-inline:7px;font-size:.8rem}
+  .bible-ebooks-button svg{display:none}
+}
+
+@media(max-width:360px){
+  .reading-page-actions{width:100%}
+  .reading-plan-picker{flex:1;max-width:none}
+}
+
+/* Get Rooted weekday Bible reading schedule. */
+.get-rooted-today{margin-block:0 12px;padding:14px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:14px}
+.get-rooted-copy{display:grid;gap:4px;min-width:0}
+.get-rooted-copy .eyebrow{margin:0;font-size:.7rem;letter-spacing:.08em}
+.get-rooted-copy strong{font-size:1.05rem;line-height:1.35;overflow-wrap:anywhere}
+.get-rooted-copy>span{font-size:.8rem}
+.get-rooted-tools,.get-rooted-actions{display:flex;gap:8px}
+.get-rooted-tools .button{width:44px;min-height:44px;padding:0}
+.get-rooted-actions{grid-column:1/-1}
+.get-rooted-actions .button{min-width:0;min-height:44px;padding:6px 12px;font-size:.85rem}
+.reading-schedule-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.reading-schedule-dialog .bible-dialog-header,.plan-schedule-summary{flex:none}
+.plan-schedule-summary{display:grid;gap:6px;margin:0 0 12px;padding:9px 12px;background:var(--surface-muted);border-radius:var(--control-radius);font-size:.85rem}
+.plan-schedule-summary p{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:0}
+.plan-schedule-summary span{color:var(--muted)}
+.plan-schedule-summary .button{justify-self:start;min-height:42px}
+.get-rooted-schedule-list{position:relative;display:grid;grid-auto-rows:max-content;gap:10px;min-height:0;overflow:auto;padding:2px}
+.get-rooted-week{border:1px solid var(--line);border-radius:var(--control-radius);overflow:hidden}
+.get-rooted-week h3{margin:0;padding:9px 12px;background:var(--surface-muted);font-size:.9rem}
+.get-rooted-week.is-current-week{border-color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}
+.get-rooted-days{display:grid;grid-template-columns:minmax(0,1fr)}
+.get-rooted-day{display:grid;grid-template-columns:minmax(0,105px) minmax(0,1fr);align-items:start;gap:8px;min-width:0;padding:9px 10px;border-bottom:1px solid var(--line)}
+.get-rooted-day:last-child{border-bottom:0}
+.get-rooted-day>span:first-child{font-size:.7rem;color:var(--muted);padding-top:3px}
+.get-rooted-day.is-today{background:color-mix(in srgb,var(--brand) 10%,transparent)}
+.plan-schedule-reading{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:start;gap:8px;min-width:0}
+.get-rooted-reading-link{padding:0;border:0;background:none;color:var(--ink);font:inherit;font-size:.78rem;font-weight:700;text-align:left;text-decoration:underline;text-decoration-color:var(--brand);text-underline-offset:3px;cursor:pointer;overflow-wrap:anywhere}
+.get-rooted-reading-link:hover{color:var(--brand-hover)}
+.plan-day-progress{display:grid;gap:2px;font-size:.7rem;text-align:right;justify-items:end;overflow-wrap:anywhere;max-width:135px}
+.plan-day-progress strong{color:var(--brand);white-space:nowrap}
+.plan-day-progress time{color:var(--muted);font-variant-numeric:tabular-nums}
+@media(max-width:620px){
+  .get-rooted-today{padding:12px;gap:12px}
+  .get-rooted-copy{overflow-wrap:anywhere}
+  .get-rooted-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .get-rooted-day{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;padding:8px 10px}
+  .get-rooted-day:last-child{border-bottom:0}
+  .get-rooted-reading-link{font-size:.85rem}
+}
+
+.media-library-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}.media-library-controls .field{min-width:0}.admin-media-row .admin-row-actions{display:flex;align-items:center;flex-wrap:wrap;gap:3px}.admin-media-row .admin-row-actions .icon-button{width:32px;height:32px;min-width:32px}@media(max-width:560px){.media-library-controls{grid-template-columns:1fr}.admin-media-row .admin-row-actions{max-width:144px}}
+#media-stage.youtube-mini{
+  position:absolute;z-index:var(--acs-layer-player);inset:auto 12px 12px auto;width:200px;
+  max-width:none;margin:0;box-shadow:0 4px 22px #0005
+}
+
+/* Mobile control groups follow the preferred hand. Text and media keep their reading direction. */
+@media(max-width:760px){
+  :root{--thumb-align:flex-end;--thumb-edge:end;--thumb-row:row;--thumb-nav:ltr}
+  :root[data-hand=left]{--thumb-align:flex-start;--thumb-edge:start;--thumb-row:row-reverse;--thumb-nav:rtl}
+
+  .mobile-nav{direction:var(--thumb-nav)}
+  .mobile-nav .nav-item{direction:ltr}
+  :is(.topbar,.header-actions,.dm-composer,.dm-inbox-toolbar,.mini,.story-comment,.song-search-tools){flex-direction:var(--thumb-row)}
+  .header-actions .icon-button,.mini .icon-button{width:44px;min-width:44px;height:44px}
+
+  .form-actions:not(.back),.event-card .type-actions,.recording-tools,.glimmer-feed-tools{
+    justify-content:var(--thumb-align)
+  }
+  .form-actions :is(.button,.icon-button),.event-card .type-actions .button,.recording-tools .icon-button{
+    min-height:44px
+  }
+  .form-actions .icon-button,.recording-tools .icon-button{min-width:44px}
+  .home-featured-content{display:grid;grid-template-columns:minmax(0,1fr)}
+  .song-filters{grid-template-columns:minmax(0,1fr)}
+  .song-browse-controls{grid-template-areas:'language category actions'}
+  .song-language{grid-area:language}
+  .song-category{grid-area:category}
+  .song-list-actions{grid-area:actions}
+  :root[data-hand=left] .song-browse-controls{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr);grid-template-areas:'actions language category'}
+  :is(.song-list-actions,.song-search-tools) .icon-button{min-width:44px;height:44px}
+
+  .bible-navigation{grid-template-areas:'passage search settings previous next'}
+  .bible-navigation [data-passage]{grid-area:passage}
+  .bible-navigation [data-bible-search]{grid-area:search}
+  .bible-navigation [data-bible-settings]{grid-area:settings}
+  .bible-navigation [data-reading="-1"]{grid-area:previous}
+  .bible-navigation [data-reading="1"]{grid-area:next}
+  :root[data-hand=left] .bible-navigation{
+    grid-template-columns:repeat(4,44px) minmax(0,1fr);grid-template-areas:'previous next search settings passage'
+  }
+  .bible-actions{margin:0 0 0 auto}
+  .bible-completion-controls{justify-items:var(--thumb-edge)}
+  :root[data-hand=left] .bible-actions{margin:0 auto 0 0}
+  :root[data-hand=left] .bible-completion-controls{right:auto;left:max(16px,env(safe-area-inset-left))}
+  :root[data-hand=left] .bible-selection-heading{flex-direction:row-reverse}
+
+  :root[data-hand=left] #media-stage.youtube-mini:not([data-floating-side]){right:auto;left:max(12px,env(safe-area-inset-left))}
+  :root[data-hand=left] .glimmer-immersive .glimmer-rail{right:auto;left:max(10px,env(safe-area-inset-left))}
+  :root[data-hand=left] .glimmer-overlay{padding-right:14px;padding-left:64px}
+
+  .action-dialog{margin-block:auto}
+  .action-dialog .form-actions{justify-content:var(--thumb-align)}
+}
+
+@media(max-width:650px){.glimmer-feed-head>.button{align-self:var(--thumb-edge)}}
+@media(max-width:640px){
+  #media-stage:not(.youtube-mini) .playback-transport{justify-content:var(--thumb-align)}
+  :root[data-hand=left] #media-stage:not(.youtube-mini) .playback-volume{grid-column:2;justify-content:flex-end}
+  :root[data-hand=left] #media-stage:not(.youtube-mini) .playback-display{grid-column:1;justify-content:flex-start}
+}
+.youtube-mini .playback-volume,.youtube-mini .player-speed,.youtube-mini .player-skip,.youtube-mini .playback-timeline{display:none}
+.youtube-mini .playback-panel{padding:2px 4px}
+.youtube-mini .playback-actions{grid-template-columns:minmax(0,1fr) auto;gap:3px}
+.youtube-mini .playback-actions .playback-transport{grid-area:1/1;justify-content:flex-start}
+.youtube-mini .playback-actions .playback-display{grid-area:1/2;flex-wrap:nowrap;gap:2px}
+.youtube-mini .playback-actions .icon-button{width:44px;min-width:44px;height:44px}
+[data-youtube-drag]{cursor:grab;touch-action:none}
+[data-youtube-drag]:active{cursor:grabbing}
+.youtube-float-tab{
+  position:absolute;z-index:var(--acs-layer-player);right:max(4px,env(safe-area-inset-right));bottom:12px;
+  width:44px;min-width:44px;height:44px;box-shadow:0 4px 16px #0003
+}
+.youtube-float-tab[data-floating-side=left]{right:auto;left:max(4px,env(safe-area-inset-left))}
+#media-stage.youtube-mini{
+  right:max(12px,env(safe-area-inset-right));bottom:calc(var(--acs-content-bottom) + 12px)
+}
+.youtube-float-tab{bottom:calc(var(--acs-content-bottom) + 12px)}
+#media-stage.youtube-mini[data-floating-side=left]{right:auto;left:max(12px,env(safe-area-inset-left))}
+#media-stage.youtube-mini[data-floating-side=right]{left:auto;right:max(12px,env(safe-area-inset-right))}
+#media-stage.youtube-mini[data-floating-top],.youtube-float-tab[data-floating-top]{top:calc(var(--acs-content-top) + 12px);bottom:auto}
+.media-page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:2px 0 8px}
+.media-page-head .page-heading{margin:0}
+.media-page-head .page-heading p{margin-top:4px}
+.media-shortcuts{display:flex;flex-wrap:wrap;align-items:center;gap:7px;flex:none}
+.media-shortcuts .button{min-height:36px;border-radius:999px;padding-inline:12px}
+.media-page-head+.block{margin-top:14px}
+[data-media-playback]:empty,[data-media-favorites]:empty{display:none}
+[data-media-playback]>.block,.media-page-head~.block{margin-top:14px}
+.media-collection-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.media-collection-card{display:flex;align-items:center;gap:12px;min-width:0;min-height:82px;padding:8px;border:1px solid var(--line);border-radius:13px;background:var(--panel);transition:border-color .15s,transform .15s}
+.media-collection-card:hover{border-color:#a2a29d;transform:translateY(-1px)}
+.media-collection-card img{width:76px;height:62px;flex:none;object-fit:cover;border-radius:8px}
+.media-collection-copy{display:grid;gap:3px;min-width:0}
+.media-collection-copy strong{font-family:Manrope,system-ui,sans-serif;font-size:.94rem;letter-spacing:-.02em;line-height:1.25;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.media-collection-copy .muted{font-size:.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.media-collection-count{font-size:.72rem;color:var(--muted)}
+body[data-page=media] .block{margin-top:16px}
+body[data-page=media] .section-head{margin-bottom:7px}
+body[data-page=media] .section-head h2{font-size:1.22rem;letter-spacing:-.035em}
+@media(max-width:760px){
+  .media-page-head{display:grid;gap:10px;margin-bottom:6px}
+  .media-shortcuts{gap:6px}
+  .media-shortcuts .button{min-height:36px;padding-inline:11px}
+}
+@media(max-width:480px){.media-collection-grid{grid-template-columns:1fr}.media-collection-card{min-height:76px}.media-collection-card img{width:72px;height:58px}}
+
+[data-media-search-status]{margin:12px 0}
+[data-more-media]{margin-top:12px}
+
+.row-with-action{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+
+
+/* Modal dialogs live in the browser top layer, outside the app scroller.
+   With a software keyboard, constrain only the active editing dialog to the
+   measured visible area; keep its own content scrollable on short screens. */
+html[data-keyboard-open] dialog[open][data-keyboard-dialog]{
+  position:fixed;
+  top:calc(var(--keyboard-top,0px) + (var(--keyboard-viewport,100dvh) + max(12px,var(--acs-top-safe,0px)) - 12px) / 2);
+  bottom:auto;
+  max-height:max(1px,calc(var(--keyboard-viewport,100dvh) - max(12px,var(--acs-top-safe,0px)) - 12px));
+  margin-block:0;
+  transform:translateY(-50%);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  scroll-padding-block:8px;
+}
+
+/* Bottom sheets stay attached to the visible edge, not the modal center.
+   The keyboard itself supplies bottom clearance while it is visible. */
+html[data-keyboard-open] dialog.glimmer-comments-sheet[open][data-keyboard-dialog]{
+  /* A fixed bottom inset can be resolved against a keyboard-resized
+     containing block on iOS. Use the same top coordinate as the generic
+     dialog, but align the sheet's bottom to that measured visual edge. */
+  top:calc(var(--keyboard-top,0px) + var(--keyboard-viewport,100dvh));
+  bottom:auto;
+  transform:translateY(-100%);
+  padding-bottom:0;
+}
+
+/* One full-viewport surface contract, including native fullscreen fallback.
+   Feature rules retain their own safe-area padding and inner layout. */
+dialog:is(.pdf-dialog,.bible-fullscreen,.song-fullscreen,.photo-viewer,.morning-revival,.scripture-fullscreen,.album-viewer){
+  position:fixed;inset:0;margin:0;width:100%;height:var(--acs-presentation-height);
+  max-width:none;max-height:none;border-radius:0;box-sizing:border-box;
+}
+dialog.pdf-dialog{height:var(--acs-visible-bottom,var(--acs-presentation-height))}
+dialog.seven-minutes.morning-revival[open]{
+  height:min(var(--acs-stable-height),var(--acs-visible-bottom,var(--acs-presentation-height)));
+}
+@media(max-width:620px){
+  dialog.scripture-dialog{height:var(--acs-presentation-height);max-height:none}
+}
+body[data-page=glimmers] #page-scroll > main{height:100%;min-height:100%}
+
+/* Personal navigation and library: compact rows on phones and responsive
+   grids on wider displays. Keep these separate from immersive presentations. */
+.ux-resource-section{display:grid;gap:8px;margin-top:8px;min-width:0}
+.ux-resource-section>h2,.ux-pinned h2{font-size:1.03rem;margin:0}
+.ux-shortcuts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+.ux-row-actions{display:flex;gap:4px;align-items:center}
+.ux-row-actions .icon-button,.ux-pinned .icon-button{min-width:36px}
+.ux-library-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
+.ux-library-tabs .button[aria-pressed=true]{background:var(--brand);color:var(--on-brand);border-color:var(--brand)}
+.ux-pin-options,.ux-home-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px}
+.ux-home-customize{margin:4px 0;padding:10px 12px;background:var(--panel);border-radius:var(--control-radius);border:1px solid var(--line)}
+.ux-home-customize summary{font-weight:600;cursor:pointer}
+.ux-home-settings{padding-top:12px}
+.ux-pinned .row-with-action,.ux-resource-section .row-with-action{min-width:0}
+.ux-search-group{display:grid;gap:5px;margin:12px 0}
+.ux-search-group h3{font-size:.84rem;color:var(--muted);margin:0}
+.ux-recent-searches{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.ux-recent-searches .button{white-space:normal;overflow-wrap:anywhere}
+@media(min-width:900px){
+  .home-compact [data-home-section=continue] .stack,.home-compact [data-home-section=registered] .stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+}
+@media(pointer:coarse){
+  .ux-row-actions .icon-button,.ux-pinned .icon-button{min-width:42px;min-height:42px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .ux-resource-section .list-row,.ux-shortcuts .list-row,[data-library-content] .list-row{transition:background-color .15s,transform .12s}
+  .ux-resource-section .list-row:active,.ux-shortcuts .list-row:active,[data-library-content] .list-row:active{transform:scale(.99)}
+}
+.ux-section-editor{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);align-items:center;gap:4px}
+.ux-section-editor strong{overflow-wrap:anywhere;font-size:.9rem}
+/* The Bible title belongs to the page, not the sticky plan controls. */
+.ux-bible-controls{display:contents}
+.ux-bible-layout{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;align-items:start;max-width:800px;margin-inline:auto}
+.ux-bible-layout>.page-heading,.ux-bible-controls>.reading-page-actions{align-self:center;margin:0 0 16px}
+.ux-bible-controls>.reading-page-actions{justify-self:end;max-width:100%}
+.ux-bible-controls>.get-rooted-today,.ux-bible-layout>.bible-reader{grid-column:1/-1;width:100%;min-width:0}
+@media(max-width:360px){
+  .ux-bible-layout>.page-heading,.ux-bible-controls>.reading-page-actions{grid-column:1/-1}
+  .ux-bible-layout>.page-heading{margin-bottom:8px}
+}
+.ux-bible-sidebar,.ux-song-sidebar,.ux-media-side{display:none}
+@media(min-width:820px){
+  .ux-bible-layout,.ux-song-detail{display:grid;grid-template-columns:minmax(185px,24%) minmax(0,1fr);gap:14px;align-items:start}
+  .ux-bible-layout{grid-template-columns:minmax(15rem,26%) minmax(0,1fr);max-width:none}
+  .ux-bible-layout>.page-heading{grid-column:1/-1;grid-row:1;margin:2px 0}
+  .ux-bible-layout>.ux-bible-controls{grid-column:1;grid-row:2}
+  .ux-bible-layout>.bible-reader{grid-column:2;grid-row:2;max-width:none}
+  .ux-bible-controls>.reading-page-actions{justify-self:stretch;margin:0}
+  .ux-bible-controls .reading-plan-picker{flex:1;max-width:none}
+  .ux-bible-controls>.get-rooted-today{grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;max-width:none;margin:0}
+  .ux-bible-controls .get-rooted-copy{overflow-wrap:anywhere}
+  .ux-bible-controls .get-rooted-actions{display:grid;gap:6px}
+  .ux-bible-controls .get-rooted-actions .button{white-space:normal;overflow-wrap:anywhere}
+  .ux-bible-controls>.ux-bible-sidebar{display:grid;gap:8px;min-width:0}
+  .ux-song-detail>.back,.ux-song-detail>[data-song]{grid-column:2;min-width:0}
+  .ux-song-detail>.ux-song-sidebar{grid-row:1/3;grid-column:1}
+  .ux-bible-controls,.ux-song-sidebar,.ux-media-side{display:grid;gap:8px;min-width:0;position:sticky;top:8px;max-height:calc(var(--acs-presentation-height) - var(--acs-content-top) - var(--acs-content-bottom) - 24px);overflow:auto;align-content:start}
+  .ux-bible-sidebar h2,.ux-song-sidebar h2,.ux-media-side h2{font-size:1.04rem;margin:0}
+  .ux-song-sidebar .song-row{white-space:normal;overflow-wrap:anywhere}
+  .ux-song-sidebar [aria-current=page],.ux-media-side [aria-current=page]{border-color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}
+  body[data-page=play] main:has(.ux-media-side){display:grid;grid-template-columns:minmax(190px,25%) minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:10px 18px;align-content:start;align-items:start}
+  body[data-page=play] main:has(.ux-media-side)>#view,body[data-page=play] main:has(.ux-media-side)>#view>div:not([hidden]){display:contents}
+  body[data-page=play] main:has(.ux-media-side) .ux-media-side{grid-column:1;grid-row:1/4}
+  body[data-page=play] main:has(.ux-media-side) .recording-heading{grid-column:2;grid-row:1;min-width:0}
+  body[data-page=play] main:has(.ux-media-side)>#media-stage{grid-column:2;grid-row:2;min-width:0}
+  body[data-page=play] main:has(.ux-media-side)>#view-after{grid-column:2;grid-row:3;min-width:0}
+  .direct-thread.dm-split .dm-sidebar{height:100%;overflow:auto}
+}
+.ux-connection-status{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.78rem;margin:6px 0}
+.ux-item-menu{position:relative;min-width:36px}
+.ux-item-menu>summary{list-style:none;display:grid;place-items:center;cursor:pointer}
+.ux-item-menu>summary::-webkit-details-marker{display:none}
+.ux-item-menu>div{display:flex;gap:4px;flex-wrap:wrap}
+.ux-item-menu[open]>div{position:absolute;right:0;top:100%;z-index:var(--acs-layer-control);padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 3px 12px #0002;width:max-content}
+.ux-loading-skeleton{color:var(--muted);margin:12px 0;min-height:100px}
+.ux-loading-skeleton::after{content:"";display:block;height:68px;margin-top:12px;border-radius:12px;background:linear-gradient(100deg,var(--surface-muted),var(--panel),var(--surface-muted));background-size:220% 100%;animation:ux-loading 1.4s ease infinite}
+@keyframes ux-loading{to{background-position:-220% 0}}
+.route-cover{position:fixed;overflow:clip;z-index:var(--acs-layer-chrome);background:var(--bg);isolation:isolate}
+.route-cover>div>[hidden]{display:block!important}
+.ux-bookmark-jump{justify-content:flex-start;text-align:start;white-space:normal;margin-inline-start:20px;font-size:.84rem}
+
+/* Continuous presentation chapters use the same paragraph rhythm as the
+   original chapter, without chapter-heading gaps or normal reader controls. */
+.bible-fullscreen #verses .bible-flow-chapter>p[data-verse-number]{margin:0;border-radius:8px;overflow-wrap:break-word}
+
+/* The compact player is a single draggable surface; full player restores
+   native iframe interaction. Compact transport buttons remain interactive. */
+#media-stage.youtube-mini{cursor:grab;touch-action:none}
+#media-stage.youtube-mini:active{cursor:grabbing}
+#media-stage.youtube-mini .youtube-stage{pointer-events:none}
+#media-stage.youtube-mini button{touch-action:none}
+[data-youtube-drag]{cursor:pointer}
+
+/* A transient search match, independent of saved verse highlights. */
+mark.search-phrase{background:#ffda70;color:#252015;border-radius:.14em;box-decoration-break:clone;-webkit-box-decoration-break:clone;transition:background-color 1.15s ease-out,color 1.15s ease-out}
+mark.search-phrase-fading{background-color:transparent;color:inherit}
+
+body[data-account-entry] .shell>:is(.topbar,.mobile-nav,.staff-list-tabs,.mini){display:none}
+.account-entry{max-width:30rem;margin:clamp(1rem,8vh,5rem) auto;padding:clamp(1rem,4vw,2rem)}
+.account-entry h1{font-size:clamp(1.6rem,5vw,2.25rem);line-height:1.15;margin:0}
+.account-entry-logo{display:block;width:72px;height:72px;border-radius:18px}
+.account-email{overflow-wrap:anywhere}
+
+.recording-tools .source-options{flex-wrap:wrap;max-width:100%;gap:3px}
+.recording-tools .source-options button{color:inherit;background:transparent;min-height:40px;border:0;border-radius:999px;padding:6px 10px;font:inherit;font-weight:600;font-size:.875rem;cursor:pointer}
+.recording-tools .source-options button[aria-pressed=true]{color:white;background:#176354}
