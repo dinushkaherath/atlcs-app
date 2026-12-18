@@ -53,7 +53,6 @@ export function createPlayer(items, onUpdate) {
   const mediaSession=navigator.mediaSession;
   const storedRate=get('playback-rate',1);
   let rate=rates.includes(storedRate)?storedRate:1;
-  let useYouTube=false;
   let active,element=video,mode,pending=null,touched=false,savedAt=0,visible=false,glimmer=false,restoring=false;
   let streamError=false,volume=1,muted=false,bufferTimer,sleepTimer,sleepMinutes=0,miniId,miniTime,miniProgress,miniToggle,miniBack;
   let feedbackText='',feedbackRetry=false,lastSessionPosition=0;
@@ -372,8 +371,11 @@ export function createPlayer(items, onUpdate) {
     const version=sourceVersion;
     active=item;
     mode=selectedMode;
-    const source=mode==='video'&&useYouTube&&youtubeId(item.video)?item.video:recordingSource(item,mode);
-    const yt=mode==='video'?youtubeId(source):null;
+    // YouTube recordings always play from YouTube. Their uploaded video (kept in Google Drive) is only for downloads,
+    // so a downloaded copy on this device plays instead when there is one.
+    const companion=mode==='video'&&!streamOnly&&Boolean(youtubeId(item.video)&&item.companionVideo)&&publicRecording(item);
+    const source=mode==='video'&&youtubeId(item.video)&&!companion?item.video:recordingSource(item,mode);
+    const yt=companion?null:mode==='video'?youtubeId(source):null;
     element=yt?youtube:mode==='audio'?audio:video;
     if(publicRecording(item))measurement=playbackMeasurement(item.id,yt?'youtube':mode);
     stage.dataset.mode=mode;
@@ -416,14 +418,35 @@ export function createPlayer(items, onUpdate) {
     message('Loading recording…');
     localRecording(item,mode).then(blob=>{
       if(sourceVersion!==version)return;
+      if(!blob&&companion){playYouTube(item,initial,autoplay);return;}
       if(blob)offlineUrl=URL.createObjectURL(blob);
       useSource(offlineUrl||source);
     }).catch(()=>{
       if(sourceVersion!==version)return;
+      if(companion){playYouTube(item,initial,autoplay);return;}
       resolving=false;
       message('This download is no longer stored on this device.');
       updateTransport();
     });
+  }
+  // Switches a recording that was waiting for a downloaded copy to YouTube.
+  function playYouTube(item,initial,autoplay){
+    resolving=false;
+    pauseMeasurement();
+    element=youtube;
+    if(publicRecording(item))measurement=playbackMeasurement(item.id,'youtube');
+    video.hidden=true;
+    youtubeHost.hidden=false;
+    stage.dataset.youtube='true';
+    pending=null;
+    element.volume=volume;
+    element.muted=muted;
+    updateMediaSession();
+    updateOutput();
+    updateTransport();
+    message();
+    youtube.connect(youtubeId(item.video),initial);
+    if(autoplay&&queue&&youtubeVisible())start();
   }
   function nextMode(item){
     const saved=history()[item.id]?.mode;
@@ -652,10 +675,8 @@ export function createPlayer(items, onUpdate) {
     notice(remove?'Bookmark removed.':'Bookmark saved at '+time(pos)+'.');
   }
   function changeMode(next) {
-    const chooseYouTube=next==='youtube';
-    if(chooseYouTube)next='video';
-    if(!active[next]||(mode===next&&(next!=='video'||chooseYouTube===useYouTube)))return;
-    useYouTube=chooseYouTube;
+    if(next==='youtube')next='video';
+    if(!active[next]||mode===next)return;
     load(active,next,position(),!element.paused);
     const records=history();
     if (records[active.id]) {
@@ -663,7 +684,7 @@ export function createPlayer(items, onUpdate) {
       put('playback',records);
     }
     for (const kind of ['video','audio','youtube']) {
-      document.querySelector('[data-player='+kind+']')?.setAttribute('aria-pressed',String((mode==='video'&&useYouTube?'youtube':mode)===kind));
+      document.querySelector('[data-player='+kind+']')?.setAttribute('aria-pressed',String(mode===kind));
     }
   }
   document.addEventListener('click',event=>{
@@ -718,13 +739,10 @@ export function createPlayer(items, onUpdate) {
     pause() {if (!element.paused) element.pause();},
     storyStatus() {return feedbackText;},
     controls(item) {
-      const dual=Boolean(youtubeId(item.video)&&item.companionVideo);
       const both=item.audio&&item.video;
       const saved=get('media-favorites',[]).includes(item.id);
       return '<div data-autoplay-status class="form-actions" '+(queue?'':'hidden')+'><span role="status">'+(queue?'Autoplay · '+esc(queue.title)+' · '+(queue.index+1)+' / '+queue.items.length:'')+'</span><button type="button" class="button outline" data-player="stop-autoplay">Stop autoplay</button></div><div class="recording-tools">'+
-        (dual?'<div class="playback-modes source-options" role="group" aria-label="Playback source">'+
-          ['youtube','video',...(item.audio?['audio']:[])].map(kind=>'<button type="button" data-player="'+kind+'" aria-pressed="'+((mode==='video'&&useYouTube?'youtube':mode)===kind)+'">'+({youtube:'YouTube',video:'Uploaded',audio:'Audio'})[kind]+'</button>').join('')+'</div>':
-        both?'<div class="playback-modes" role="group" aria-label="Playback format">'+
+        (both?'<div class="playback-modes" role="group" aria-label="Playback format">'+
           playerButton('video','Video','video','aria-pressed="'+(mode==='video')+'"')+
           playerButton('audio','Audio','headphones','aria-pressed="'+(mode==='audio')+'"')+'</div>':'')+
         playerButton('restart','Start over','history')+

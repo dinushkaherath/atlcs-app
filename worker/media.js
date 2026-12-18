@@ -1,4 +1,5 @@
 import {publishedRecording} from './media-visibility.js';
+import {movedRecording,serveDriveRecording} from './media-drive.js';
 import {curatedMediaCatalog,manageCuratedMedia,decodeCollectionImage} from './curated-media.js';
 import {youtubeChannelLookup,youtubeFormat,youtubeId,youtubePlaylistId,youtubeVideoUrl} from '../public/youtube.js';
 import {importedVideoUrl,playlistRoute,refreshYoutubeFormats,youtubeLookup,youtubeVideoDetails} from './youtube-playlists.js';
@@ -24,6 +25,9 @@ export async function recordingObject(request,env,key) {
   const path=contentPrefix+key;
   const row=await env.DB.prepare(`SELECT video FROM media_items WHERE ((video<>'' AND video=?) OR (audio<>'' AND audio=?) OR (companion_video<>'' AND companion_video=?)) AND ${publishedRecording()} LIMIT 1`).bind(path,path,path,Date.now()).first();
   if(!row)throw new RequestError(missing,404);
+  // Uploaded copies of YouTube recordings may have moved to Google Drive.
+  const moved=!type.startsWith('audio/')&&await movedRecording(env.DB,key);
+  if(moved?.drive_id)return serveDriveRecording(request,env,moved);
   const fullRead=request.method==='GET'&&!request.headers.has('range');
   const object=await (fullRead?env.MEDIA_BUCKET.get(key):env.MEDIA_BUCKET.head(key));
   if(!object)throw new RequestError(missing,404);

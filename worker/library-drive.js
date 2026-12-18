@@ -21,7 +21,7 @@ const grants=row=>String(row?.scope??'').split(' ');
 const canRead=row=>grants(row).some(item=>item===readAll||item===full);
 const encoder=new TextEncoder();
 // A preview can point Google at a local stand-in; production never sets this.
-const google=(env,host)=>env.ACS_DRIVE_TEST_GOOGLE||{auth:'https://accounts.google.com',token:'https://oauth2.googleapis.com',api:'https://www.googleapis.com'}[host];
+export const google=(env,host)=>env.ACS_DRIVE_TEST_GOOGLE||{auth:'https://accounts.google.com',token:'https://oauth2.googleapis.com',api:'https://www.googleapis.com'}[host];
 const client=env=>({id:env.ACS_DRIVE_CLIENT_ID||env.ACS_YOUTUBE_LIVE_CLIENT_ID,secret:env.ACS_DRIVE_CLIENT_SECRET||env.ACS_YOUTUBE_LIVE_CLIENT_SECRET});
 export const driveConfigured=env=>Boolean(client(env).id&&client(env).secret&&env.ACS_SESSION_SECRET);
 const unavailable=()=>{throw new RequestError('Google Drive is not connected for large Library files.',503);};
@@ -66,7 +66,7 @@ async function accessToken(env,fetcher){
   tokenCache={cipher:row.refresh_cipher,token:data.access_token,expires:Date.now()+Math.max(0,(data.expires_in??3600)-60)*1000};
   return {token:data.access_token,row};
 }
-async function driveFetch(env,fetcher,path,init={}){
+export async function driveFetch(env,fetcher,path,init={}){
   const {token}=await accessToken(env,fetcher);
   // Shared drives answer only requests that say they support them.
   const url=path.startsWith('http')?path:google(env,'api')+path+(path.includes('?')?'&':'?')+'supportsAllDrives=true';
@@ -76,7 +76,7 @@ async function driveFetch(env,fetcher,path,init={}){
   return response;
 }
 // The folder in the connected account that holds the Library's files, made on first use.
-async function libraryFolder(env,fetcher){
+export async function libraryFolder(env,fetcher){
   const {row}=await accessToken(env,fetcher);
   if(row.folder_id)return row.folder_id;
   const response=await driveFetch(env,fetcher,'/drive/v3/files?fields=id',{method:'POST',headers:{'Content-Type':'application/json'},

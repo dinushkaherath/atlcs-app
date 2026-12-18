@@ -1,6 +1,7 @@
 import {groupId} from './http.js';
 import {publishedRecording} from './media-visibility.js';
 import {contentPrefix,recordingType} from './recording-uploads.js';
+import {mediaDriveSummary} from './media-drive.js';
 
 const limit=100_000_000_000;
 // Google Drive files are tracked against their own budget, separate from ACS storage.
@@ -56,7 +57,7 @@ export async function refreshStorage(env,now=Date.now(),ctx){
   return cached;
 }
 
-async function publishedFiles(db,sizes){
+async function publishedFiles(db,sizes,moved={}){
   const recordings=db.prepare(`SELECT title,audio,video,companion_video,coalesce(release_at,created) AS created
     FROM media_items WHERE ${publishedRecording()} AND
     (audio LIKE '/api/media/content/%' OR video LIKE '/api/media/content/%' OR companion_video LIKE '/api/media/content/%')
@@ -69,11 +70,12 @@ async function publishedFiles(db,sizes){
     const url=row[field];
     if(!url?.startsWith(contentPrefix))continue;
     const key=url.slice(contentPrefix.length),type=recordingType(key);
-    if(!type||!sizes[key]||files.has(key))continue;
+    const bytes=sizes[key]??moved[key];
+    if(!type||!bytes||files.has(key))continue;
     const audio=type==='legacy'?field==='audio':type.startsWith('audio/');
     const extension=type==='legacy'?(audio?'mp3':'mp4'):key.split('.').pop();
-    files.set(key,{id:key,name:row.title+' · '+(audio?'Audio':'Video')+'.'+extension,bytes:sizes[key],
-      created_at:row.created,url,kind:audio?'audio':'video'});
+    files.set(key,{id:key,name:row.title+' · '+(audio?'Audio':'Video')+'.'+extension,bytes,
+      created_at:row.created,url,kind:audio?'audio':'video',...(sizes[key]?{}:{drive:true})});
   }
   for(const doc of documents.results){
     const key='media-document-'+doc.id;
@@ -97,16 +99,18 @@ export async function teamStorage(env,withFiles=false,ctx){
   const drive=env.DB.prepare(`SELECT coalesce(sum(bytes) FILTER(WHERE object_key LIKE 'gdrive:%'),0) AS bytes,
     coalesce(sum(bytes) FILTER(WHERE object_key LIKE 'gdrive-ref:%'),0) AS linked
     FROM (SELECT object_key,max(bytes) AS bytes FROM staff_library WHERE object_key LIKE 'gdrive%' GROUP BY object_key)`).first();
-  const [snapshot,{results,meta},driveRow]=await Promise.all([refreshStorage(env,Date.now(),ctx),totals,drive]);
+  const [snapshot,{results,meta},driveRow,driveMedia]=await Promise.all([refreshStorage(env,Date.now(),ctx),totals,drive,mediaDriveSummary(env.DB)]);
   const database=meta?.size_after;
   if(!Number.isSafeInteger(database))throw new Error('Database size unavailable');
   const uploads=results[0].total,songbase=snapshot.songbase_bytes,media=snapshot.media_bytes;
   const versions=results[0].versions;
   const used=uploads+versions+results[0].external+media+songbase+database;
-  const storage={drive:driveRow?.bytes??0,driveLinked:driveRow?.linked??0,driveLimit,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
+  const storage={drive:driveRow?.bytes??0,driveLinked:driveRow?.linked??0,driveMedia,driveLimit,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
   if(withFiles){
-    storage.files=await publishedFiles(env.DB,JSON.parse(snapshot.recording_sizes));
-    storage.hear=storage.files.reduce((sum,row)=>sum+row.bytes,0);
+    const {results:moved}=await env.DB.prepare('SELECT key,size FROM media_drive WHERE drive_id IS NOT NULL').all();
+    storage.files=await publishedFiles(env.DB,JSON.parse(snapshot.recording_sizes),Object.fromEntries(moved.map(row=>[row.key,row.size])));
+    // Only recordings still in R2 use ACS storage; moved ones are in the Google Drive bar.
+    storage.hear=storage.files.reduce((sum,row)=>sum+(row.drive?0:row.bytes),0);
   }
   return storage;
 }

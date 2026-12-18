@@ -4,10 +4,11 @@
 // Like Google, upload sessions answer the browser with CORS but do not expose the Range header.
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 
 const b64=text=>Buffer.from(text).toString('base64url');
 export function fakeDrive({email='acs@example.test',scope='https://www.googleapis.com/auth/drive openid email'}={}){
-  const state={folderInfo:new Map(),drives:new Map(),files:new Map(),sessions:new Map(),deleted:[],tokens:0,folders:0,refresh:'refresh-'+Math.random().toString(36).slice(2)};
+  const state={made:[],folderInfo:new Map(),drives:new Map(),files:new Map(),sessions:new Map(),deleted:[],tokens:0,folders:0,refresh:'refresh-'+Math.random().toString(36).slice(2)};
   let next=0;
   const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'PUT,DELETE,OPTIONS','Access-Control-Allow-Headers':'Content-Range,Content-Type'};
   const reply=(body,init={})=>new Response(typeof body==='string'||body instanceof Uint8Array||body===null?body:JSON.stringify(body),
@@ -44,7 +45,15 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
     if(path==='/drive/v3/files'&&method==='POST'){
       if(!authorized)return reply({},{status:401});
       state.folders++;
-      return reply({id:'folder'+String(state.folders).padStart(8,'0')});
+      const id='folder'+String(state.folders).padStart(8,'0'),meta=await request.json().catch(()=>({}));
+      state.made.push({id,...meta});
+      return reply({id});
+    }
+    // Lists folders this app made, matched by parent and an app property, as ACS asks for them.
+    if(path==='/drive/v3/files'&&method==='GET'){
+      if(!authorized)return reply({},{status:401});
+      const q=url.searchParams.get('q')??'',parent=q.match(/'([\w-]+)' in parents/)?.[1],prop=q.match(/key='(\w+)' and value='(\w+)'/);
+      return reply({files:state.made.filter(f=>(!parent||f.parents?.includes(parent))&&(!prop||f.appProperties?.[prop[1]]===prop[2])).map(f=>({id:f.id}))});
     }
     if(path==='/upload/drive/v3/files'&&method==='POST'){
       if(!authorized)return reply({},{status:401});
@@ -73,6 +82,10 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
       upload.file=id;
       return finished();
     }
+    if(path==='/drive/v3/about'){
+      if(!authorized)return reply({},{status:401});
+      return reply({storageQuota:state.quota??{usage:'0'}});
+    }
     const shared=path.match(/^\/drive\/v3\/drives\/([\w-]+)$/)?.[1];
     if(shared){
       if(!authorized)return reply({},{status:401});
@@ -97,7 +110,7 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
         }
         return new Response(item.bytes,{headers:{'Content-Type':item.type,'Content-Length':String(item.bytes.length)}});
       }
-      return reply({id:item.id,size:String(item.bytes.length),trashed:false,appProperties:item.appProperties});
+      return reply({id:item.id,size:String(item.bytes.length),trashed:false,appProperties:item.appProperties,md5Checksum:createHash('md5').update(item.bytes).digest('hex')});
     }
     return reply({error:'unknown '+method+' '+path},{status:404});
   }

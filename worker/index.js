@@ -160,8 +160,11 @@ export default {
     if(controller.cron==='* * * * *'){
       // The existing five-minute trigger also covers reading, including during cron rollout.
       if(Math.floor(now/60000)%5!==0){
+        // Uploaded videos of YouTube recordings move to Google Drive a few parts a minute, beside the reminders.
+        const moving=import('./media-drive.js').then(module=>module.moveRecordingsToDrive(env,Date.now())).catch(error=>console.warn('Moving recordings to Google Drive failed',error?.message));
         const outcomes=await Promise.allSettled([runPersonalReminders(env,now,'reading'),runTimesheetReminders(env,now),runHomeLive(env,now)]);
         await deliverNotificationEmails(env,now);
+        await moving;
         const failures=outcomes.filter(result=>result.status==='rejected');
         failures.forEach(result=>console.warn('Minute reminder/live check failed',result.reason?.message));
         if(failures.length)throw new Error('Minute scheduled tasks failed: '+failures.length);
