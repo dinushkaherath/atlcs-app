@@ -185,6 +185,7 @@ test('files kept in Google Drive count neither in ACS storage nor against a pers
   const {storage}=await expect(library('admin'));
   assert.equal(storage.drive,40e9);
   assert.equal(storage.driveLinked,30e9);
+  assert.equal(storage.driveLimit,10e12);
   assert.equal(storage.uploads,600);
   assert.ok(storage.used<1e9);
 }));

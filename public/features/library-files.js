@@ -52,7 +52,7 @@ export function shortTime(value,now=new Date()){
   const date=new Date(value);
   return date.toDateString()===now.toDateString()?clock.format(date):(date.getFullYear()===now.getFullYear()?monthDay:monthYear).format(date);
 }
-export const size=n=>n<1000?n+' B':n<1e6?(n/1e3).toFixed(n<1e4?1:0)+' KB':n<1e9?(n/1e6).toFixed(1)+' MB':(n/1e9).toFixed(2)+' GB';
+export const size=n=>n<1000?n+' B':n<1e6?(n/1e3).toFixed(n<1e4?1:0)+' KB':n<1e9?(n/1e6).toFixed(1)+' MB':n<1e12?(n/1e9).toFixed(2)+' GB':(n/1e12).toFixed(n<1e13?2:1).replace(/\.?0+$/,'')+' TB';
 
 // "Untitled document", then "Untitled document 2". Names are unique per folder.
 export function freeName(base,taken){

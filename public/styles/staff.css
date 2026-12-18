@@ -959,7 +959,8 @@ details.staff-coord-group>summary h3{display:inline}
 .library-storage summary,.library-keys summary{cursor:pointer;color:var(--muted)}
 .library-storage dl{display:grid;gap:.3rem;margin:.5rem 0}
 .library-storage dd{margin:0}
-.library-storage-outside{padding-top:.3rem;border-top:1px dashed var(--line);color:var(--muted)}
+.library-storage-drive{margin-top:.6rem;padding-top:.6rem;border-top:1px dashed var(--line)}
+.library-storage-drive progress{accent-color:#1a73e8}
 .library-main{display:grid;gap:.6rem;min-width:0}
 .library-search{display:flex;gap:.5rem}
 .library-search label{position:relative;flex:1;min-width:0}

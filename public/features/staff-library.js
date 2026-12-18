@@ -163,23 +163,30 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   }
   function drawStorage(){
     const storage=data.storage,meter=find('[data-storage]');
-    const remaining=n=>n>=1e9?(Math.floor(n/1e7)/100).toFixed(2)+' GB':size(n);
+    const remaining=n=>n>=1e12?String(Math.floor(n/1e10)/100)+' TB':n>=1e9?(Math.floor(n/1e7)/100).toFixed(2)+' GB':size(n);
     meter.hidden=sharedMode;
     if(sharedMode)return;
     if(storage===undefined){meter.textContent='Checking storage…';return;}
     if(!storage){meter.textContent='Storage inventory unavailable. Uploads are paused until usage can be verified.';return;}
     const {used,limit,uploads,media,songbase,database,available,scannedAt,local}=storage;
-    const open=meter.querySelector('details')?.open;
+    const open=meter.querySelector('details:not([data-drive-meter])')?.open;
     const breakdown=[['Library uploads including trash',uploads],['Media recordings and outlines',storage.hear],
       ['Other media and private files',media-storage.hear],['Songbase',songbase],['Compressed ACS files',storage.external],['Database including small ACS files',database]];
-    // Files kept in Google Drive are listed for reference but are not part of ACS storage.
-    const inDrive=(storage.drive??0)+(storage.driveLinked??0);
+    // Files kept in Google Drive have their own bar and budget; they are not part of ACS storage.
+    const uploaded=storage.drive??0,linked=storage.driveLinked??0,inDrive=uploaded+linked,driveLimit=storage.driveLimit??10e12;
+    const driveOpen=meter.querySelector('[data-drive-meter]')?.open;
+    const driveBar=inDrive||data.drive?.connected?`<div class="library-storage-drive">
+      <progress aria-label="Google Drive storage" max="${driveLimit}" value="${Math.min(inDrive,driveLimit)}"></progress>
+      <details data-drive-meter ${driveOpen?'open':''}><summary>${size(inDrive)} of ${size(driveLimit)} used in Google Drive</summary>
+      <p>${inDrive>driveLimit?size(inDrive-driveLimit)+' over budget':remaining(driveLimit-inDrive)+' available'}. Not part of the 100 GB above.</p>
+      <dl><div class="staff-row staff-between"><dt>Uploaded to Google Drive</dt><dd>${size(uploaded)}</dd></div>
+      <div class="staff-row staff-between"><dt>Imported from Google Drive links</dt><dd>${size(linked)}</dd></div></dl></details></div>`:'';
     meter.innerHTML=`<progress aria-label="Total ACS storage" max="${limit}" value="${used}"></progress>
-      <details ${open?'open':''}><summary>${size(used)} of 100 GB used${inDrive?` · ${size(inDrive)} in Google Drive, not counted`:''}</summary>
+      <details ${open?'open':''}><summary>${size(used)} of 100 GB used</summary>
       <p>${used>limit?size(used-limit)+' over budget':remaining(available)+' available'}. Team Library uses ${size(uploads+storage.hear+storage.native)} including media recordings.</p>
-      <dl>${breakdown.map(([label,bytes])=>`<div class="staff-row staff-between"><dt>${label}</dt><dd>${size(bytes)}</dd></div>`).join('')}${inDrive?`<div class="staff-row staff-between library-storage-outside"><dt>In Google Drive (not counted)</dt><dd>${size(inDrive)}</dd></div>`:''}</dl>
+      <dl>${breakdown.map(([label,bytes])=>`<div class="staff-row staff-between"><dt>${label}</dt><dd>${size(bytes)}</dd></div>`).join('')}</dl>
       ${driveNote()}
-      <small>${local?'Local preview · sample data only':'Cloudflare R2 + D1'} · Inventory ${esc(fullTime(scannedAt))}. ACS files use ${size(storage.native)} total. Media recordings use the original files. Trash still counts.</small></details>`;
+      <small>${local?'Local preview · sample data only':'Cloudflare R2 + D1'} · Inventory ${esc(fullTime(scannedAt))}. ACS files use ${size(storage.native)} total. Media recordings use the original files. Trash still counts.</small></details>${driveBar}`;
     meter.onclick=event=>{
       if(event.target.closest('[data-drive-disconnect]'))disconnectDrive().catch(report);
       if(event.target.closest('[data-drive-folder]'))driveFolderDialog();

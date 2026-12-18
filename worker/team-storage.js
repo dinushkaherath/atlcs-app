@@ -3,6 +3,8 @@ import {publishedRecording} from './media-visibility.js';
 import {contentPrefix,recordingType} from './recording-uploads.js';
 
 const limit=100_000_000_000;
+// Google Drive files are tracked against their own budget, separate from ACS storage.
+const driveLimit=10_000_000_000_000;
 const maxAge=15*60_000;
 const pending=new WeakMap();
 
@@ -101,7 +103,7 @@ export async function teamStorage(env,withFiles=false,ctx){
   const uploads=results[0].total,songbase=snapshot.songbase_bytes,media=snapshot.media_bytes;
   const versions=results[0].versions;
   const used=uploads+versions+results[0].external+media+songbase+database;
-  const storage={drive:driveRow?.bytes??0,driveLinked:driveRow?.linked??0,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
+  const storage={drive:driveRow?.bytes??0,driveLinked:driveRow?.linked??0,driveLimit,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
   if(withFiles){
     storage.files=await publishedFiles(env.DB,JSON.parse(snapshot.recording_sizes));
     storage.hear=storage.files.reduce((sum,row)=>sum+row.bytes,0);
