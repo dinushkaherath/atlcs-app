@@ -172,10 +172,12 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const open=meter.querySelector('details')?.open;
     const breakdown=[['Library uploads including trash',uploads],['Media recordings and outlines',storage.hear],
       ['Other media and private files',media-storage.hear],['Songbase',songbase],['Compressed ACS files',storage.external],['Database including small ACS files',database]];
+    // Files kept in Google Drive are listed for reference but are not part of ACS storage.
+    const inDrive=(storage.drive??0)+(storage.driveLinked??0);
     meter.innerHTML=`<progress aria-label="Total ACS storage" max="${limit}" value="${used}"></progress>
-      <details ${open?'open':''}><summary>${size(used)} of 100 GB used</summary>
+      <details ${open?'open':''}><summary>${size(used)} of 100 GB used${inDrive?` · ${size(inDrive)} in Google Drive, not counted`:''}</summary>
       <p>${used>limit?size(used-limit)+' over budget':remaining(available)+' available'}. Team Library uses ${size(uploads+storage.hear+storage.native)} including media recordings.</p>
-      <dl>${breakdown.map(([label,bytes])=>`<div class="staff-row staff-between"><dt>${label}</dt><dd>${size(bytes)}</dd></div>`).join('')}</dl>
+      <dl>${breakdown.map(([label,bytes])=>`<div class="staff-row staff-between"><dt>${label}</dt><dd>${size(bytes)}</dd></div>`).join('')}${inDrive?`<div class="staff-row staff-between library-storage-outside"><dt>In Google Drive (not counted)</dt><dd>${size(inDrive)}</dd></div>`:''}</dl>
       ${driveNote()}
       <small>${local?'Local preview · sample data only':'Cloudflare R2 + D1'} · Inventory ${esc(fullTime(scannedAt))}. ACS files use ${size(storage.native)} total. Media recordings use the original files. Trash still counts.</small></details>`;
     meter.onclick=event=>{
@@ -189,7 +191,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const drive=data.drive,admin=drive&&'email' in drive;
     if(!drive||!drive.connected&&!admin)return '';
     const text=drive.connected
-      ?`Files over ${size(data.maxFile)} go to Google Drive${drive.folder?' › '+esc([drive.folder.drive,drive.folder.name].filter((part,index,all)=>part&&all.indexOf(part)===index).join(' › ')):''}${drive.email?' ('+esc(drive.email)+')':''} and do not count here: ${size(data.storage?.drive??0)} so far.`
+      ?`Files over ${size(data.maxFile)} go to Google Drive${drive.folder?' › '+esc([drive.folder.drive,drive.folder.name].filter((part,index,all)=>part&&all.indexOf(part)===index).join(' › ')):''}${drive.email?' ('+esc(drive.email)+')':''} and do not count here: ${size(data.storage?.drive??0)} uploaded there so far.`
       :`Connect Google Drive to keep files over ${size(data.maxFile)} there instead of here.`;
     const move=admin&&drive.connected&&drive.movable?`<p>${drive.movable===1?'1 file':drive.movable+' files'} over ${size(data.maxFile)} (${size(drive.movable_bytes)}) are still stored here.</p>`:'';
     return `<p class="library-drive">${icon('upload')} ${text}</p>${move}${admin?`<div class="staff-row">${drive.connected

@@ -35,7 +35,7 @@ export async function libraryUpload(request,env,identity,tokens,ctx,nameOf){
     requireFolder(identity,parent&&await itemRole(db,identity,parent,tokens),parent);
     if(await db.prepare(`SELECT 1 FROM staff_library WHERE ifnull(parent,'')=ifnull(?,'') AND name=? AND bytes IS NOT NULL AND kind IS NULL AND trashed_at IS NULL`).bind(parent,name).first())
       throw new RequestError('Something of the same type already has that name in this folder.',409);
-    await checkQuota(db,identity.userId,size);
+    if(!drive)await checkQuota(db,identity.userId,size);
     if(drive){
       // Drive files do not use ACS storage. The browser sends the bytes to Google; this only records the upload.
       const upload=crypto.randomUUID(),type=typeof body.type==='string'&&/^[\w.+-]+\/[\w.+-]+$/.test(body.type)?body.type:'application/octet-stream';

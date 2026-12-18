@@ -959,6 +959,7 @@ details.staff-coord-group>summary h3{display:inline}
 .library-storage summary,.library-keys summary{cursor:pointer;color:var(--muted)}
 .library-storage dl{display:grid;gap:.3rem;margin:.5rem 0}
 .library-storage dd{margin:0}
+.library-storage-outside{padding-top:.3rem;border-top:1px dashed var(--line);color:var(--muted)}
 .library-main{display:grid;gap:.6rem;min-width:0}
 .library-search{display:flex;gap:.5rem}
 .library-search label{position:relative;flex:1;min-width:0}

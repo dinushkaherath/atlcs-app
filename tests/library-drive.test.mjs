@@ -168,3 +168,23 @@ test('a connection made before shared drives must be renewed to choose a folder'
   assert.equal((await expect(library('admin'))).drive.full,false);
   assert.equal((await library('admin','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/1TeamLibraryLargeFiles'})).status,409);
 }));
+
+test('files kept in Google Drive count neither in ACS storage nor against a person\'s limit', ()=>withDrive(async fixture=>{
+  const {library,db,accounts}=fixture;
+  await connect(fixture);
+  const add=db.prepare('INSERT INTO staff_library(id,parent,name,bytes,creator,created_at,object_key) VALUES(?,NULL,?,?,?,1,?)');
+  add.run('11111111-2222-4333-8444-000000000001','Uploaded.mp4',40e9,accounts.staff.id,'gdrive:file000000000001');
+  add.run('11111111-2222-4333-8444-000000000002','Linked.mov',30e9,accounts.staff.id,'gdrive-ref:1YXZ2IEN5-2Ys7tfIXFQmckdEuI');
+  await expect(library('admin','','PUT',{action:'policy',person_bytes:1000,trash_days:null,audit_views:true}));
+  // A small upload still fits the 1,000 byte personal limit; a Drive upload of any size is not checked against it.
+  const form=new FormData();
+  form.set('file',new Blob(['x'.repeat(600)]),'Notes.txt');
+  await expect(library('staff','','POST',form));
+  await expect(library('staff','?upload=new','POST',{name:'Big.mp4',size:5e9,type:'video/mp4',parent:null,drive:true}),201);
+  db.exec('DELETE FROM team_storage_snapshot');
+  const {storage}=await expect(library('admin'));
+  assert.equal(storage.drive,40e9);
+  assert.equal(storage.driveLinked,30e9);
+  assert.equal(storage.uploads,600);
+  assert.ok(storage.used<1e9);
+}));

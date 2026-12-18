@@ -20,12 +20,13 @@ export async function held(db,ids){
 export const policy=db=>db.prepare('SELECT person_bytes,trash_days,audit_views FROM library_policy WHERE id=1').first().then(row=>row??{person_bytes:null,trash_days:null,audit_views:1});
 
 // What a person has added counts against their limit: uploads and Library files, in trash too, without earlier versions.
+// Files kept in Google Drive (`gdrive:` uploads and `gdrive-ref:` imports) do not use ACS storage, so they never count.
 export async function checkQuota(db,user,bytes){
   const [rules,own]=await Promise.all([policy(db),db.prepare('SELECT bytes FROM library_quotas WHERE user_id=?').bind(user).first()]);
   const limit=own?own.bytes:rules.person_bytes;
   if(!limit)return;
-  const used=(await db.prepare(`SELECT coalesce(sum(coalesce(packed_bytes,bytes)),0) AS bytes FROM staff_library WHERE creator=? AND bytes IS NOT NULL`).bind(user).first()).bytes
-    +(await db.prepare('SELECT coalesce(sum(size),0) AS bytes FROM library_uploads WHERE owner=? AND expires>?').bind(user,Date.now()).first()).bytes;
+  const used=(await db.prepare(`SELECT coalesce(sum(coalesce(packed_bytes,bytes)),0) AS bytes FROM staff_library WHERE creator=? AND bytes IS NOT NULL AND coalesce(object_key,'') NOT LIKE 'gdrive%'`).bind(user).first()).bytes
+    +(await db.prepare('SELECT coalesce(sum(size),0) AS bytes FROM library_uploads WHERE owner=? AND expires>? AND upload_id NOT LIKE \'gdrive:%\'').bind(user,Date.now()).first()).bytes;
   if(used+bytes>limit)throw new RequestError('This would go over your Library storage limit of '+(limit/1e9).toFixed(limit<1e10?1:0)+' GB. Delete files from trash or ask an administrator for more space.',409);
 }
 
