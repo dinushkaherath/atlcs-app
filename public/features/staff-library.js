@@ -180,6 +180,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       <small>${local?'Local preview · sample data only':'Cloudflare R2 + D1'} · Inventory ${esc(fullTime(scannedAt))}. ACS files use ${size(storage.native)} total. Media recordings use the original files. Trash still counts.</small></details>`;
     meter.onclick=event=>{
       if(event.target.closest('[data-drive-disconnect]'))disconnectDrive().catch(report);
+      if(event.target.closest('[data-drive-folder]'))driveFolderDialog();
       if(event.target.closest('[data-drive-move]'))moveToDrive(event.target.closest('[data-drive-move]')).catch(report);
     };
   }
@@ -188,13 +189,25 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const drive=data.drive,admin=drive&&'email' in drive;
     if(!drive||!drive.connected&&!admin)return '';
     const text=drive.connected
-      ?`Files over ${size(data.maxFile)} go to Google Drive${drive.email?' ('+esc(drive.email)+')':''} and do not count here: ${size(data.storage?.drive??0)} so far.`
+      ?`Files over ${size(data.maxFile)} go to Google Drive${drive.folder?' › '+esc([drive.folder.drive,drive.folder.name].filter((part,index,all)=>part&&all.indexOf(part)===index).join(' › ')):''}${drive.email?' ('+esc(drive.email)+')':''} and do not count here: ${size(data.storage?.drive??0)} so far.`
       :`Connect Google Drive to keep files over ${size(data.maxFile)} there instead of here.`;
     const move=admin&&drive.connected&&drive.movable?`<p>${drive.movable===1?'1 file':drive.movable+' files'} over ${size(data.maxFile)} (${size(drive.movable_bytes)}) are still stored here.</p>`:'';
     return `<p class="library-drive">${icon('upload')} ${text}</p>${move}${admin?`<div class="staff-row">${drive.connected
       ?(move?`<button type="button" class="button outline" data-drive-move>Move ${drive.movable===1?'it':'them'} to Google Drive</button>`:'')
+        +(drive.full?'<button type="button" class="button outline" data-drive-folder>Choose folder</button>':'<a class="button outline" href="/api/staff/library?drive=connect">Reconnect to use a shared drive</a>')
         +'<button type="button" class="button outline danger" data-drive-disconnect>Disconnect Google Drive</button>'
       :'<a class="button outline" href="/api/staff/library?drive=connect">Connect Google Drive</a>'}</div>`:''}`;
+  }
+  // Large files can go to a folder in a shared drive instead of the connected account's own Drive.
+  function driveFolderDialog(){
+    return formDialog(dialogs,'Folder for large files',`<label class="field">Google Drive folder or shared drive link<input name="link" inputmode="url" required maxlength="2000" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus></label>
+      <small class="muted">New files over ${size(data.maxFile)} go here. ${esc(data.drive.email??'The connected account')} must be able to add files to it (Contributor or more in a shared drive). Files already in Drive stay where they are.</small>`,
+      form=>run(async()=>{
+        const {folder}=await api(path+'?drive=folder',jsonRequest('POST',{link:form.get('link')}));
+        data={...data,drive:{...data.drive,folder}};
+        drawStorage();
+        return 'Large files now go to '+[folder.drive,folder.name].filter((part,index,all)=>part&&all.indexOf(part)===index).join(' › ')+'.';
+      }),{label:'Use this folder'});
   }
   // Moves large files already in ACS storage into Drive, one part at a time; they keep their place, name and sharing.
   async function moveToDrive(button){

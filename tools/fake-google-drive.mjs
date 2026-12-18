@@ -6,8 +6,8 @@ import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 
 const b64=text=>Buffer.from(text).toString('base64url');
-export function fakeDrive({email='acs@example.test',scope='https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly openid email'}={}){
-  const state={files:new Map(),sessions:new Map(),deleted:[],tokens:0,folders:0,refresh:'refresh-'+Math.random().toString(36).slice(2)};
+export function fakeDrive({email='acs@example.test',scope='https://www.googleapis.com/auth/drive openid email'}={}){
+  const state={folderInfo:new Map(),drives:new Map(),files:new Map(),sessions:new Map(),deleted:[],tokens:0,folders:0,refresh:'refresh-'+Math.random().toString(36).slice(2)};
   let next=0;
   const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'PUT,DELETE,OPTIONS','Access-Control-Allow-Headers':'Content-Range,Content-Type'};
   const reply=(body,init={})=>new Response(typeof body==='string'||body instanceof Uint8Array||body===null?body:JSON.stringify(body),
@@ -28,6 +28,13 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
       return reply({access_token:'access-'+state.tokens,expires_in:3600});
     }
     // Tests put files that already exist in the account (such as ones shared with it) here.
+    // Folders the account can see, such as ones in a shared drive: {id,name,driveId,canAdd,driveName}.
+    if(path==='/test/folders'&&method==='POST'){
+      const folder=await request.json();
+      state.folderInfo.set(folder.id,folder);
+      if(folder.driveId)state.drives.set(folder.driveId,folder.driveName);
+      return reply({id:folder.id});
+    }
     if(path==='/test/files'&&method==='POST'){
       const {id,name,type,size}=await request.json();
       state.files.set(id,{id,name,type,bytes:new Uint8Array(size).map((_,i)=>i%256)});
@@ -66,7 +73,17 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
       upload.file=id;
       return finished();
     }
+    const shared=path.match(/^\/drive\/v3\/drives\/([\w-]+)$/)?.[1];
+    if(shared){
+      if(!authorized)return reply({},{status:401});
+      return state.drives.has(shared)?reply({name:state.drives.get(shared)}):reply({error:'not found'},{status:404});
+    }
     const file=path.match(/^\/drive\/v3\/files\/([\w-]+)$/)?.[1];
+    if(file&&state.folderInfo.has(file)&&method==='GET'){
+      if(!authorized)return reply({},{status:401});
+      const folder=state.folderInfo.get(file);
+      return reply({id:folder.id,name:folder.name,mimeType:'application/vnd.google-apps.folder',driveId:folder.driveId,trashed:false,capabilities:{canAddChildren:folder.canAdd!==false}});
+    }
     if(file){
       if(!authorized)return reply({},{status:401});
       const item=state.files.get(file);

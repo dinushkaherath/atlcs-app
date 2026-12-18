@@ -18,7 +18,7 @@ async function connect({library}){
   const start=await library('admin','?drive=connect');
   assert.equal(start.status,302);
   const consent=new URL(start.headers.get('location'));
-  assert.equal(consent.searchParams.get('scope'),'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly openid email');
+  assert.equal(consent.searchParams.get('scope'),'https://www.googleapis.com/auth/drive openid email');
   assert.equal(consent.searchParams.get('access_type'),'offline');
   const back=await globalThis.fetch(consent.href,{redirect:'manual'});
   const callback=new URL(back.headers.get('location'));
@@ -132,4 +132,39 @@ test('administrators move large files already in ACS storage into Drive, part by
   const part=await library('staff',id,'GET',undefined,{headers:{Range:'bytes=5-7'}});
   assert.deepEqual([...new Uint8Array(await part.arrayBuffer())],[35,42,49]);
   assert.equal((await expect(library('admin'))).drive.movable,0);
+}));
+
+test('administrators send large files to a folder in a shared drive', ()=>withDrive(async fixture=>{
+  const {library,drive}=fixture;
+  await connect(fixture);
+  drive.state.folderInfo.set('0AbcSharedDriveRoot1',{id:'0AbcSharedDriveRoot1',name:'Drive',driveId:'0AbcSharedDriveRoot1'});
+  drive.state.folderInfo.set('1TeamLibraryLargeFiles',{id:'1TeamLibraryLargeFiles',name:'Library large files',driveId:'0AbcSharedDriveRoot1'});
+  drive.state.folderInfo.set('1ReadOnlyFolder000',{id:'1ReadOnlyFolder000',name:'Read only',driveId:'0AbcSharedDriveRoot1',canAdd:false});
+  drive.state.drives.set('0AbcSharedDriveRoot1','ACS Staff');
+  assert.equal((await library('staff','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/1TeamLibraryLargeFiles'})).status,403);
+  assert.equal((await library('admin','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/1ReadOnlyFolder000'})).status,403);
+  assert.equal((await library('admin','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/1MissingFolder0000'})).status,404);
+  assert.deepEqual(await expect(library('admin','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/0AbcSharedDriveRoot1'})),{folder:{name:'ACS Staff',drive:'ACS Staff'}});
+  assert.deepEqual(await expect(library('admin','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/1TeamLibraryLargeFiles?usp=sharing'})),{folder:{name:'Library large files',drive:'ACS Staff'}});
+  assert.deepEqual((await expect(library('admin'))).drive.folder,{name:'Library large files',drive:'ACS Staff'});
+  // A new large upload starts in that folder, and every Drive request supports shared drives.
+  const seen=[];
+  const real=globalThis.fetch;
+  globalThis.fetch=(input,init)=>{seen.push(String(input instanceof Request?input.url:input));return real(input,init);};
+  try{
+    const started=await library('staff','?upload=new','POST',{name:'Retreat.mp4',size:30_000_000,parent:null,drive:true});
+    assert.equal(started.status,201);
+    assert.ok((await started.json()).drive);
+  }finally{globalThis.fetch=real;}
+  const session=[...drive.state.sessions.values()].pop();
+  assert.deepEqual(session.meta.parents,['1TeamLibraryLargeFiles']);
+  assert.ok(seen.filter(url=>url.includes('/drive/v3/')).every(url=>url.includes('supportsAllDrives=true')),seen);
+}));
+
+test('a connection made before shared drives must be renewed to choose a folder', ()=>withDrive(async fixture=>{
+  const {library,db}=fixture;
+  await connect(fixture);
+  db.prepare("UPDATE library_drive SET scope='https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly'").run();
+  assert.equal((await expect(library('admin'))).drive.full,false);
+  assert.equal((await library('admin','?drive=folder','POST',{link:'https://drive.google.com/drive/folders/1TeamLibraryLargeFiles'})).status,409);
 }));

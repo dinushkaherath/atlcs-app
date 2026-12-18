@@ -33,6 +33,15 @@ def f(page,base,ids,out):
             meter.get_by_role('link',name='Connect Google Drive').click()
             expect(admin.locator('.library-main [role=status]').first).to_contain_text('Google Drive is connected',timeout=20000)
             assert '?drive' not in admin.url,admin.url
+            # Large files go to a folder in a shared drive.
+            for folder in ({'id':'0AbcSharedDriveRoot1','name':'Drive','driveId':'0AbcSharedDriveRoot1','driveName':'ACS Staff'},
+                           {'id':'1TeamLibraryLargeFiles','name':'Library large files','driveId':'0AbcSharedDriveRoot1','driveName':'ACS Staff'}):
+                urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:%d/test/folders'%GPORT,data=_json.dumps(folder).encode(),headers={'content-type':'application/json'},method='POST')).read()
+            meter=admin.locator('[data-storage]');meter.locator('summary').click()
+            meter.get_by_role('button',name='Choose folder').click()
+            admin.locator('dialog[open]').get_by_label('Google Drive folder or shared drive link').fill('https://drive.google.com/drive/folders/1TeamLibraryLargeFiles')
+            admin.locator('dialog[open]').get_by_role('button',name='Use this folder').click()
+            expect(admin.locator('.library-main [role=status]').first).to_contain_text('Large files now go to ACS Staff › Library large files',timeout=10000)
         else:
             admin.locator('summary').first.wait_for()
         # Another staff member, not an administrator, uploads a large file; it goes to Drive.
@@ -64,7 +73,7 @@ def f(page,base,ids,out):
         expect(staff.locator('dialog.library-viewer')).to_be_visible()
         staff.keyboard.press('Escape')
         admin.reload();meter=admin.locator('[data-storage]');meter.locator('summary').click()
-        expect(meter).to_contain_text('go to Google Drive (acs@example.test)')
+        expect(meter).to_contain_text('go to Google Drive › ACS Staff › Library large files (acs@example.test)')
         expect(meter).to_contain_text('MB so far')
         admin.screenshot(path=out/('library-drive-%d.png'%width));staff.screenshot(path=out/('library-drive-upload-%d.png'%width))
     assert not errors,errors

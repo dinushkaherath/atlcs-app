@@ -73,7 +73,7 @@ function withExtension(name,type){
 }
 const mediaTypes={mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav',aac:'audio/aac',ogg:'audio/ogg',flac:'audio/flac'};
 const mediaHeaders=name=>{const headers=attachment(name),type=mediaTypes[name.split('.').pop().toLowerCase()];return type?{...headers,'Content-Type':type}:headers;};
-const driveSettingsRow=db=>db.prepare(`SELECT refresh_cipher IS NOT NULL AS connected,email,
+const driveSettingsRow=db=>db.prepare(`SELECT refresh_cipher IS NOT NULL AS connected,email,folder_name,folder_drive,instr(' '||coalesce(scope,'')||' ',' https://www.googleapis.com/auth/drive ')>0 AS full_access,
   (SELECT count(*) FROM (SELECT 1 FROM staff_library WHERE kind IS NULL AND packed_bytes IS NULL AND bytes>? AND object_key LIKE 'staff-library-%' GROUP BY object_key)) AS movable,
   (SELECT coalesce(sum(bytes),0) FROM (SELECT max(bytes) AS bytes FROM staff_library WHERE kind IS NULL AND packed_bytes IS NULL AND bytes>? AND object_key LIKE 'staff-library-%' GROUP BY object_key)) AS movable_bytes
   FROM library_drive WHERE id=1`).bind(maxFile,maxFile).first();
@@ -297,7 +297,7 @@ async function operate(request,env,identity,id,ctx,tokens){
       driveSettingsRow(db).catch(()=>null)]);
     // Large uploads go to Google Drive when an administrator has connected it.
     const connected=Boolean(drive?.connected)&&driveConfigured(env);
-    return json({items:shape(results),maxFile,maxLarge,storage,drive:{connected,max:maxDrive,...(identity.admin?{email:drive?.email??null,movable:drive?.movable??0,movable_bytes:drive?.movable_bytes??0}:{})},...extra});
+    return json({items:shape(results),maxFile,maxLarge,storage,drive:{connected,max:maxDrive,...(identity.admin?{email:drive?.email??null,folder:drive?.folder_name?{name:drive.folder_name,drive:drive.folder_drive}:null,full:Boolean(drive?.full_access),movable:drive?.movable??0,movable_bytes:drive?.movable_bytes??0}:{})},...extra});
   }
   if(id&&method==='GET'&&new URL(request.url).searchParams.has('sharing'))
     return sharingInfo(db,identity,id,requireRole(await itemRole(db,identity,id,tokens),'viewer'));
