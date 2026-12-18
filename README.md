@@ -86,7 +86,7 @@ Use Node 22.16+ or the current Node LTS with `node:sqlite` support. Run `npm run
 
 **Preserve your existing `.preview/` directory** when replacing the project. It contains private database, uploads and signing keys. Stop the running preview before copying, backing up or restoring any data. For default storage, run `npm run backup -- ../my-private-backup` and restore into a project without an existing `.preview/` using `npm run restore -- ../my-private-backup`. Both refuse to overwrite an existing destination. Keep backups encrypted/private. Custom database paths require separate backups. The local backup script is not a Cloudflare backup.
 
-Commands: `npm run lint` (syntax checks, not a full lint ruleset), `npm test` (migration/integrity test), `npm run build` (embedded preview assets), `npm run deploy -- --confirm` (validates placeholder D1 ID before invoking Wrangler). `dist/` is generated and not included in the release. No third-party npm dependencies are required for preview. No automatic formatter has been introduced.
+Commands: `npm run lint` (syntax checks, not a full lint ruleset), `npm test` (migration/integrity test), `npm run build` (embedded preview assets), `npm run deploy -- --confirm` (emergency only: refuses unless HEAD is a clean `origin/main`; ordinary releases push to main, see AGENTS.md → Verify and release). `dist/` is generated and not included in the release. No third-party npm dependencies are required for preview. No automatic formatter has been introduced.
 
 ### Deployment checklist
 
