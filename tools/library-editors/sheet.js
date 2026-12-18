@@ -28,6 +28,100 @@ export function create(container){
  preset,UniverSheetsFilterPreset(),UniverSheetsSortPreset()]});
 }
 
+// Touch on the desktop workbench (iPads, touch laptops). Univer treats every finger drag there as a selection,
+// so a drag scrolls instead, two fingers zoom, a tap selects, a double tap edits, and press and hold, then drag, selects a range.
+// Mouse and pen input is untouched. Events this layer replays to Univer are marked so it lets them through.
+function touchGestures(root,api,book){
+  const replayed=new WeakSet(),touches=new Map();
+  let gesture=null,hold=0,inertia=0,lastTap=null;
+  const sheetCanvas=target=>target instanceof HTMLCanvasElement&&target.id.startsWith('univer-sheet-main-canvas');
+  const zoom=()=>book.getActiveSheet().getZoom?.()||1;
+  const scroll=(dx,dy)=>{if(dx||dy)void api.executeCommand('sheet.command.set-scroll-relative',{offsetX:dx,offsetY:dy});};
+  function replay(type,source,x,y){
+    const event=new PointerEvent(type,{bubbles:true,cancelable:true,composed:true,pointerId:source.pointerId,pointerType:'touch',isPrimary:true,
+      clientX:x,clientY:y,screenX:x,screenY:y,button:type==='pointermove'?-1:0,buttons:type==='pointerup'?0:1,width:1,height:1,pressure:type==='pointerup'?0:.5});
+    replayed.add(event);source.target.dispatchEvent(event);
+  }
+  function stopInertia(){cancelAnimationFrame(inertia);inertia=0;}
+  function glide(vx,vy){
+    const step=()=>{
+      vx*=.94;vy*=.94;
+      if(Math.hypot(vx,vy)<.3){inertia=0;return;}
+      scroll(vx,vy);inertia=requestAnimationFrame(step);
+    };
+    inertia=requestAnimationFrame(step);
+  }
+  const spread=()=>{const [a,b]=[...touches.values()];return Math.hypot(a.x-b.x,a.y-b.y)||1;};
+  const swallow=event=>{event.stopImmediatePropagation();if(event.cancelable)event.preventDefault();};
+  function down(event){
+    if(event.pointerType!=='touch'||replayed.has(event)||!sheetCanvas(event.target))return;
+    stopInertia();
+    touches.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if(touches.size===2&&gesture?.mode!=='select'){
+      clearTimeout(hold);gesture={mode:'pinch',spread:spread(),zoom:zoom()};swallow(event);return;
+    }
+    if(touches.size>1)return;
+    gesture={mode:'wait',event,x:event.clientX,y:event.clientY,lastX:event.clientX,lastY:event.clientY,time:performance.now(),vx:0,vy:0};
+    swallow(event);
+    // Press and hold hands the touch to Univer, so a drag then selects a range.
+    hold=setTimeout(()=>{
+      if(gesture?.mode!=='wait')return;
+      gesture.mode='select';replay('pointerdown',gesture.event,gesture.x,gesture.y);
+    },450);
+  }
+  function move(event){
+    if(event.pointerType!=='touch'||replayed.has(event)||!touches.has(event.pointerId)||!gesture)return;
+    touches.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if(gesture.mode==='select')return;
+    swallow(event);
+    if(gesture.mode==='pinch'){
+      if(touches.size<2)return;
+      const next=Math.min(2,Math.max(.5,Math.round(gesture.zoom*spread()/gesture.spread*20)/20));
+      if(Math.abs(next-zoom())>=.05)book.getActiveSheet().zoom(next);
+      return;
+    }
+    if(gesture.mode==='wait'){
+      if(Math.hypot(event.clientX-gesture.x,event.clientY-gesture.y)<8)return;
+      clearTimeout(hold);gesture.mode='scroll';
+    }
+    const now=performance.now(),k=zoom(),dx=(gesture.lastX-event.clientX)/k,dy=(gesture.lastY-event.clientY)/k,dt=Math.max(1,now-gesture.time);
+    scroll(dx,dy);
+    gesture.vx=gesture.vx*.3+dx/dt*16*.7;gesture.vy=gesture.vy*.3+dy/dt*16*.7;
+    gesture.lastX=event.clientX;gesture.lastY=event.clientY;gesture.time=now;
+  }
+  function up(event){
+    if(event.pointerType!=='touch'||replayed.has(event)||!touches.has(event.pointerId))return;
+    touches.delete(event.pointerId);
+    const current=gesture;
+    if(!current||current.mode==='select'){if(!touches.size)gesture=null;return;}
+    swallow(event);
+    if(touches.size)return;
+    clearTimeout(hold);gesture=null;
+    if(current.mode==='scroll'&&event.type==='pointerup'&&performance.now()-current.time<80)glide(current.vx,current.vy);
+    if(current.mode!=='wait'||event.type!=='pointerup')return;
+    // A tap selects the cell; a second tap there soon after opens it for typing.
+    replay('pointerdown',current.event,current.x,current.y);replay('pointerup',current.event,current.x,current.y);
+    const now=performance.now();
+    if(lastTap&&now-lastTap.time<400&&Math.hypot(current.x-lastTap.x,current.y-lastTap.y)<24){
+      const dbl=new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:current.x,clientY:current.y,detail:2});
+      current.event.target.dispatchEvent(dbl);lastTap=null;
+    }else lastTap={x:current.x,y:current.y,time:now};
+  }
+  const options={capture:true,passive:false};
+  root.addEventListener('pointerdown',down,options);
+  root.addEventListener('pointermove',move,options);
+  root.addEventListener('pointerup',up,options);
+  root.addEventListener('pointercancel',up,options);
+  // Without this the browser may take the drag for itself and cancel the touch.
+  const style=document.createElement('style');
+  style.textContent='#book canvas{touch-action:none}';
+  document.head.append(style);
+  return ()=>{
+    stopInertia();clearTimeout(hold);style.remove();
+    for(const [type,handler] of [['pointerdown',down],['pointermove',move],['pointerup',up],['pointercancel',up]])root.removeEventListener(type,handler,options);
+  };
+}
+
 // Normalize user cells into the existing ACS row model. Keep formatting separate
 // so simultaneous edits of different cells still merge by row and column.
 function input(value){
@@ -72,6 +166,7 @@ function mount(content,editable,changed,select){
       const tab=book.getActiveSheet(),cell=tab.getSelection()?.getActiveRange();
       if(cell)insert(tab,cell);
     }}).appendTo('ribbon.insert.cell');
+  const gestures=phone()?null:touchGestures(document.querySelector('#book'),api,book);
   let updating=false,marks=[],dirty=false,range,peersNow=[],leaderNow=null;
   // A new tab is named like the first one, "Sheet 2", rather than Univer's "Sheet1".
   const created=api.addEvent(api.Event.SheetCreated,({worksheet})=>{
@@ -184,7 +279,7 @@ function mount(content,editable,changed,select){
       }finally{updating=false;}
     },
     highlight(peers,leader){peersNow=peers;leaderNow=leader;paint();},
-    destroy(){created.dispose();selection.dispose();listener.dispose();univer.dispose();}
+    destroy(){gestures?.();created.dispose();selection.dispose();listener.dispose();univer.dispose();}
   };
 }
 window.frameElement?.startBook?.(mount);

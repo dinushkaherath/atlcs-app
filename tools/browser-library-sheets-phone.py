@@ -1,5 +1,6 @@
 """On a phone a spreadsheet opens in Univer's mobile workbench: a finger drag scrolls instead of selecting, a double tap edits
-a cell, and the tools drawer inserts rows. A touch tablet keeps the desktop workbench.
+a cell, and the tools drawer inserts rows. A touch tablet keeps the desktop workbench, where a
+finger drag also scrolls and press and hold, then drag, selects.
 Optional arguments: an engine and a screenshot folder. WebKit cannot send touch drags, so only Chromium checks scrolling and double taps."""
 import json,sqlite3,sys,tempfile,time
 from pathlib import Path
@@ -60,6 +61,25 @@ def check(engine):
         t.goto(url);tb=t.frame_locator('iframe[data-book]')
         expect(tb.get_by_text('Formulas',exact=True)).to_be_visible(timeout=30000)
         expect(tb.get_by_role('button',name='Open sheet tools')).to_have_count(0)
+        time.sleep(1.5)
+        # Touch there too: a drag scrolls rather than selecting, a later tap selects a cell further down,
+        # and press and hold, then drag, selects a range. Sent as touch pointer events, which WebKit can dispatch.
+        gesture="""async ([x,y,dx,dy,hold])=>{const d=document.querySelector('iframe[data-book]').contentDocument,w=d.defaultView;
+          const c=[...d.querySelectorAll('canvas')].find(c=>c.id.startsWith('univer-sheet-main-canvas')),r=c.getBoundingClientRect();x+=r.left;y+=r.top;
+          const p=(type,x,y)=>c.dispatchEvent(new w.PointerEvent(type,{bubbles:true,cancelable:true,pointerId:3,pointerType:'touch',isPrimary:true,clientX:x,clientY:y,button:type==='pointermove'?-1:0,buttons:type==='pointerup'?0:1}));
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));p('pointerdown',x,y);if(hold)await sleep(hold);
+          for(let i=1;i<=12;i++){await sleep(16);p('pointermove',x+dx*i/12,y+dy*i/12);}p('pointerup',x+dx,y+dy);}"""
+        # The name box shows the selected cell or range.
+        cell=lambda:t.evaluate("""()=>{const d=document.querySelector('iframe[data-book]').contentDocument,ok=v=>/^[A-Z]{1,2}\\d+(:[A-Z]{1,2}\\d+)?$/.test(v);
+          return [...d.querySelectorAll('input')].map(e=>e.value).find(ok)||[...d.querySelectorAll('*')].map(e=>e.childNodes.length===1&&e.firstChild.nodeType===3?e.textContent:'').find(ok)}""")
+        t.evaluate(gesture,[400,500,0,-400,0]);time.sleep(1.2)
+        assert cell()=='A1','a drag selected cells: '+str(cell())
+        t.evaluate(gesture,[120,200,0,0,0]);time.sleep(.6)
+        row=int(''.join(ch for ch in cell() if ch.isdigit()))
+        assert row>12,'the drag did not scroll: '+cell()
+        t.evaluate(gesture,[300,300,200,150,600]);time.sleep(.8)
+        assert ':' in cell(),'press and hold, then drag, did not select a range: '+cell()
+        t.screenshot(path=out/(engine+'-tablet.png'))
         t.context.close()
     main(f,engine)
 
