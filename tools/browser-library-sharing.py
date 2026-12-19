@@ -84,6 +84,15 @@ def run(engine):
         m=page(390,sam);m.goto(base+'/#files');row(m,'Weekly coordination agenda').get_by_role('link').click()
         ed=m.locator('dialog.native-editor[open]');expect(ed.get_by_role('status').first).to_have_text('View only',timeout=20000)
         expect(ed.get_by_label('File name')).to_have_count(0);m.screenshot(path=OUT/'member-view-only.png');m.context.close()
+        # A public link to a file at the top of the Library opens it for a signed-out visitor, over the shared list, not the sign-in screen.
+        g=page(390,grace);g.goto(base+'/#team/coord/library');row(g,'Weekly coordination agenda').wait_for(timeout=20000)
+        token=g.evaluate('''id=>fetch("/api/staff/library/"+id,{method:"PUT",headers:{"content-type":"application/json"},
+          body:JSON.stringify({action:"share",link:{access:"public",role:"viewer"}})}).then(()=>fetch("/api/staff/library/"+id+"?sharing=1")).then(r=>r.json()).then(r=>r.link.token)''',ids['Weekly coordination agenda'])
+        g.context.close()
+        v=page(390);v.goto(base+'/#files/s/'+token)
+        ed=v.locator('dialog.native-editor[open]');expect(ed.get_by_role('status').first).to_have_text('View only',timeout=20000)
+        expect(v.get_by_role('button',name='Sign up')).to_have_count(0);v.screenshot(path=OUT/'visitor-file.png')
+        v.keyboard.press('Escape');expect(row(v,'Weekly coordination agenda')).to_be_visible();v.context.close()
     finally: p.terminate();p.wait(5)
 for engine in engines:
     run(engine);assert not errors,errors;print(engine,'Library sharing passed',flush=True)

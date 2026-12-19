@@ -50,7 +50,9 @@ export function accountEntry(){
   return false;
 }
 
-const sharedRoute=/^#files\/(?:s\/[A-Za-z0-9_-]{32}|[a-f0-9-]{36})$/;
+// A file link opens over the folder holding it, which for a visitor is often the top of what is shared (#files),
+// and the visitor's own views stay in place too; the Worker still decides what each one may see.
+const sharedRoute=/^#files(?:\/(?:s\/[A-Za-z0-9_-]{32}|[a-f0-9-]{36}|recent|starred))?$/;
 function sharedVisitor(view){
   // Keep the sign-in screen's bare layout: the app's header and tabs need an account.
   document.body.setAttribute('data-account-entry','');
