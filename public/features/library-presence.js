@@ -227,7 +227,11 @@ export function editorPresence(dialog,path,kind,user,signal,state,goToSlide){
   document.addEventListener('selectionchange',activity,listen);
   dialog.querySelector('[data-bar]').addEventListener('pointerdown',stopFollowing,listen);
   body.addEventListener('wheel',stopFollowing,{passive:true,...listen});
-  body.addEventListener('scroll',()=>{if(peers.length)paint();},{capture:true,passive:true,...listen});
+  let scrollFrame=0;
+  body.addEventListener('scroll',()=>{
+    if(!peers.length||scrollFrame)return;
+    scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;paint();});
+  },{capture:true,passive:true,...listen});
   const observer=new ResizeObserver(()=>paint(!!following));observer.observe(body);
   function leave(){
     if(!source)return;

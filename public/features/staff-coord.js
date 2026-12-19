@@ -734,7 +734,11 @@ async function renderYearCalendar(content,dialogs,{me,title,active,session,detai
     positionPreview();
   }
   window.addEventListener('resize',positionPreview,listen);
-  document.addEventListener('scroll',positionPreview,{...listen,capture:true});
+  let previewFrame=0;
+  document.addEventListener('scroll',()=>{
+    if(!previewAnchor||previewFrame)return;
+    previewFrame=requestAnimationFrame(()=>{previewFrame=0;positionPreview();});
+  },{...listen,capture:true,passive:true});
   document.addEventListener('keydown',event=>{
     if(event.key!=='Escape'||!previewAnchor)return;
     event.preventDefault();

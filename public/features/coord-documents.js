@@ -113,7 +113,7 @@ export function projectDocuments({project,me,dialogs,active,read,write,onEdit,on
     d.area.oncompositionstart=()=>{d.composing=true;};
     d.area.oncompositionend=()=>{d.composing=false;schedule(100);};
     d.area.onselect=d.area.onfocus=()=>schedule(100);
-    d.area.onscroll=()=>cursors(d);
+    d.area.onscroll=()=>{if(d.scrollFrame)return;d.scrollFrame=requestAnimationFrame(()=>{d.scrollFrame=0;cursors(d);});};
   }
   function receive(d,row){
     if(d.flight&&row.edit_id===d.flight.id&&row.author===me.user){

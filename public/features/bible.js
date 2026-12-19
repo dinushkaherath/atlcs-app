@@ -993,9 +993,11 @@ export function reading(view,part='',{searchPhrase}={}) {
       const last=flow.chapters.at(-1);
       return {...last,node:last.nodes.at(-1)};
     }
+    let presentationFrame=0;
     function scrollPresentation(){
       trackPosition();
-      extendChapterFlow();
+      if(presentationFrame)return;
+      presentationFrame=requestAnimationFrame(()=>{presentationFrame=0;extendChapterFlow();});
     }
     function dismissPresentation(restore=true){
       const state=presentation;

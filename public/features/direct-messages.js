@@ -1182,7 +1182,12 @@ export function renderConversation(view,id,{groupTitle,groupPicture,notification
   }
 
   let followLatest=true;
-  log.addEventListener('scroll',()=>{followLatest=!historyMode&&nearBottom();syncBottom();void markRead();},{passive:true});
+  // Measuring rows on every scroll event is costly: do it once per frame.
+  let scrollFrame=0;
+  log.addEventListener('scroll',()=>{
+    if(scrollFrame)return;
+    scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;followLatest=!historyMode&&nearBottom();syncBottom();void markRead();});
+  },{passive:true});
   function syncHistoryLayout(){
     syncChromeInsets();
     if(loaded&&followLatest&&!historyMode)scrollBottom();

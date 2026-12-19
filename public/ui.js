@@ -224,7 +224,7 @@ export function positionAvatarPhoto(image,{x,y,zoom}) {
   image.style.transformOrigin=image.style.objectPosition;
   image.style.transform='scale('+zoom/100+')';
 }
-export function showAvatar(target,{name='',emoji='',photo='',frame=null}={},version='') {
+export function showAvatar(target,{name='',emoji='',photo='',frame=null}={},version='',lazy=false) {
   if (!target) return;
   const initials=name.trim().split(/\s+/).slice(0,2).map(word=>[...word][0]??'').join('').toUpperCase();
   const fallback=()=>{
@@ -236,15 +236,53 @@ export function showAvatar(target,{name='',emoji='',photo='',frame=null}={},vers
   image.alt='';
   if (frame) positionAvatarPhoto(image,frame);
   image.addEventListener('error',()=>{if (image.parentElement===target) fallback();},{once:true});
-  image.src=photo+(version?'?v='+encodeURIComponent(version):'');
+  const url=photo+(version?'?v='+encodeURIComponent(version):'');
   target.replaceChildren(image);
+  const held=heldAvatar(url);
+  if (held) image.src=held;
+  else if (lazy&&avatarWatcher) {avatarWaiting.set(image,url);avatarWatcher.observe(image);}
+  else loadAvatar(image,url);
+}
+// Access-checked photos are sent no-store, which Chrome takes as "download again" on every redraw.
+// Pictures this page already loaded are kept in memory only (never on disk) for ten minutes;
+// reopening the app or changing account starts empty.
+const avatars=new Map(),avatarLoads=new Map(),avatarWaiting=new WeakMap();
+const avatarWatcher=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+  for(const entry of entries){
+    if(!entry.isIntersecting)continue;
+    avatarWatcher.unobserve(entry.target);
+    const url=avatarWaiting.get(entry.target);avatarWaiting.delete(entry.target);
+    if(url&&entry.target.isConnected)loadAvatar(entry.target,url);
+  }
+},{rootMargin:'300px'}):null;
+function heldAvatar(url){
+  const entry=avatars.get(url);
+  if(!entry)return null;
+  if(entry.until<Date.now()){avatars.delete(url);setTimeout(()=>URL.revokeObjectURL(entry.src),60000);return null;}
+  return entry.src;
+}
+function loadAvatar(image,url){
+  if(!url.startsWith('/api/')||typeof URL.createObjectURL!=='function'){image.src=url;return;}
+  let load=avatarLoads.get(url);
+  if(!load){
+    load=fetch(url,{credentials:'same-origin'}).then(response=>{
+      if(!response.ok||!/^image\//.test(response.headers.get('Content-Type')??''))throw new Error('Photo unavailable');
+      return response.blob();
+    }).then(blob=>{
+      const src=URL.createObjectURL(blob);
+      avatars.set(url,{src,until:Date.now()+600000});
+      // Oldest first; a removed picture may still be on screen, so revoke it later.
+      while(avatars.size>400){const [oldest,entry]=avatars.entries().next().value;avatars.delete(oldest);setTimeout(()=>URL.revokeObjectURL(entry.src),60000);}
+      return src;
+    }).finally(()=>avatarLoads.delete(url));
+    avatarLoads.set(url,load);
+  }
+  load.then(src=>{image.src=src;},()=>image.dispatchEvent(new Event('error')));
 }
 export function showChatAvatar(target,item,version=''){
   const key=JSON.stringify([item.name,item.photo,item.frame,version]);
   if(target.dataset.avatarKey===key)return false;
-  showAvatar(target,{name:item.name,photo:item.photo,frame:item.frame},version);
-  const image=target.querySelector('img');
-  if(image)image.loading='lazy';
+  showAvatar(target,{name:item.name,photo:item.photo,frame:item.frame},version,true);
   target.dataset.avatarKey=key;
   return true;
 }

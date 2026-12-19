@@ -24,11 +24,14 @@
     "backup:combined": "node --env-file-if-exists=.env scripts/backup-combined.mjs backup",
     "backup:combined:verify": "node --env-file-if-exists=.env scripts/backup-combined.mjs verify",
     "benchmark": "node scripts/benchmark.mjs",
-    "release:check": "npm run lint && npm test && npm run build && node scripts/release-check.mjs",
+    "release:check": "npm run lint && npm test && npm run build && node scripts/release-check.mjs && node scripts/minify-public.mjs public --check",
     "release:lock": "node scripts/release-lock.mjs acquire",
     "release:unlock": "node scripts/release-lock.mjs release",
     "release:status": "node scripts/release-lock.mjs status",
     "backup:combined:drill": "node --env-file-if-exists=.env scripts/backup-combined.mjs drill"
   },
-  "version": "3.0.0-rc.34"
+  "version": "3.0.0-rc.34",
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
 }
