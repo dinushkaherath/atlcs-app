@@ -5,11 +5,46 @@ const STATIC_CACHE='atlcs-static-'+(version||'2.1')+(repair&&/^[a-z0-9]{1,20}$/.
 const SHELL=['/','/style.css','/styles/layout.css','/styles/glimmers.css','/styles/theme.css','/styles/refinements.css','/app.js','/item-links.js','/domain-endings.js','/startup.js','/viewport.js','/styles-later.js','/api.js','/features/bible.js','/features/reading-plans.js','/features/reading-storage.js','/assets/rcv/word-counts.js','/bible-references.js','/scripture-schedule.js','/pronunciations.js','/assets/bible-pronunciations.json','/get-rooted-schedule.js','/bible-translations.js','/bible-book-revisions.js','/features/offline-library.js','/songbase-data.js','/song-media.js','/assets/song-index.json','/assets/english-hymnal-index.json','/assets/translated-hymnal-index.json','/features/songs.js','/features/custom-songs.js','/features/data.js','/features/search.js','/features/search-phrase.js','/story-playback.js','/ui.js','/preference-sync.js','/account-content.js','/groups.js','/player.js','/media-analytics.js','/app-usage.js','/usage-pages.js','/features/app-usage-admin.js','/youtube.js','/features/youtube-floating.js','/offline-media.js','/reels.js','/admin.js','/features/admin-workspace.js','/features/media-analytics-admin.js','/features/asset-library.js','/features/shared-albums.js','/features/album-viewer.js','/features/zoom-stage.js','/features/save-to-photos.js','/song-lyrics.js','/song-chords.js','/chord-charts.js','/features/account.js','/features/account-entry.js','/features/signup.js','/features/staff-signups.js','/features/announcements.js','/announcement-links.js','/team-routes.js','/features/catalog.js','/features/community-common.js','/features/components.js','/features/dashboard.js','/features/scripture-schedule.js','/features/events.js','/event-calendar.js','/features/event-repeat.js','/features/events-rsvp.js','/features/events-attendance.js','/features/event-series-stats.js','/features/event-manage.js','/features/event-headcount.js','/headcount-calc.js','/event-rsvp-fields.js','/csv.js','/features/fellowship.js','/features/forms.js','/features/glimmers.js','/features/glimmer-tags.js','/features/glimmer-camera.js','/features/home.js','/features/resource-pages.js','/features/personal-library.js','/features/payment-sandbox.js','/features/giving.js','/features/shop.js','/features/finance.js','/features/finance-budget.js','/finance-budget-calc.js','/features/image-upload.js','/features/media.js','/features/media-order.js','/features/manage-collections.js','/features/manage-more.js','/features/manage-users.js','/features/messages.js','/features/admin-messages.js','/features/chat-search.js','/features/chat-attachments.js','/features/direct-messages.js','/chat-mentions.js','/features/navigation.js','/features/notifications.js','/quiet-hours.js','/notification-categories.js','/features/morning-revival.js','/features/seven-minutes.js','/features/photo-frame.js','/features/photo-viewer.js','/features/profile.js','/features/routes.js','/features/staff.js','/features/staff-grid.js','/features/timesheet-zone.js','/features/staff-reports.js','/features/staff-settings.js','/features/staff-students.js','/features/student-filters.js','/features/student-export.js','/vendor/pdfmake.js','/features/appointments.js','/features/staff-dashboard.js','/features/staff-coord.js','/features/staff-library.js','/features/team-history.js','/features/library-viewer.js','/features/library-files.js','/features/library-history.js','/features/library-share.js','/features/library-comments.js','/features/library-import.js','/features/library-upload.js','/features/library-organize.js','/office-import.js','/unzip.js','/features/shared-files.js','/features/library-editors.js','/features/editor-builds.js','/features/library-studio.js','/features/library-schedule.js','/schedule-calc.js','/features/library-presence.js','/features/library-export.js','/features/library-chart.js','/features/library-print-tab.js','/vendor/office/doc.js','/vendor/office/deck.js','/vendor/office/book.js','/library-sheet.js','/vendor/fflate.js','/features/coord-documents.js','/vendor/ot-text.js','/coord-calc.js','/features/staff-todos.js','/features/staff-ui.js','/staff-calc.js','/styles/staff.css','/features/theme.js','/features/transpose.js','/features/updates.js','/features/uploads.js','/features/verse-tools.js','/manifest.webmanifest','/assets/acs-icon.png','/assets/acs-intro.jpg','/assets/acs-intro-preview.jpg','/ebooks.js','/features/studies.js','/features/ebooks.js','/features/pdf-reader.js','/assets/pdfjs/5.7.284/pdf.min.mjs','/assets/pdfjs/5.7.284/pdf.worker.min.mjs','/assets/pdfjs/5.7.284/standard_fonts/FoxitSerif.pfb','/assets/pdfjs/5.7.284/standard_fonts/FoxitSerifBold.pfb','/assets/pdfjs/5.7.284/standard_fonts/LiberationSans-Regular.ttf','/assets/pdfjs/5.7.284/standard_fonts/LiberationSans-Bold.ttf','/assets/ebooks/himself.pdf'];
 const shellPaths=new Set(SHELL);
 const accountAsset=path=>/^\/assets\/(?:bible\/|rcv\/.*\.json$|ebooks\/|(?:bible-pronunciations|[a-z-]*song-index|[a-z-]*hymnal-index)\.json$)/.test(path);
+// Team files (2.7 MB) are only installed for staff: a staff account's app asks for them, and any device keeps
+// one once it has been opened. They stay in SHELL so release checks still cover their imports.
+const STAFF_SHELL=new Set(['/features/staff.js','/features/staff-grid.js','/features/timesheet-zone.js','/features/staff-reports.js','/features/staff-settings.js','/features/staff-students.js','/features/student-filters.js','/features/student-export.js','/vendor/pdfmake.js','/features/appointments.js','/features/staff-dashboard.js','/features/staff-coord.js','/features/staff-library.js','/features/team-history.js','/features/library-viewer.js','/features/library-files.js','/features/library-history.js','/features/library-share.js','/features/library-comments.js','/features/library-import.js','/features/library-upload.js','/features/library-organize.js','/office-import.js','/unzip.js','/features/library-editors.js','/features/editor-builds.js','/features/library-studio.js','/features/library-schedule.js','/schedule-calc.js','/features/library-presence.js','/features/library-export.js','/features/library-chart.js','/features/library-print-tab.js','/vendor/office/doc.js','/vendor/office/deck.js','/vendor/office/book.js','/library-sheet.js','/vendor/fflate.js','/features/coord-documents.js','/vendor/ot-text.js','/coord-calc.js','/features/staff-todos.js','/features/staff-ui.js','/staff-calc.js','/styles/staff.css','/features/staff-signups.js']);
 const shellFiles=[...SHELL,'/assets/rcv/books.json',...Array.from({length:66},(_,i)=>'/assets/rcv/'+i+'.json')];
-async function fillAccountFiles(cache){
+const hashesPath='/shell-hashes.json';
+// This release's hash of every shell file. A repair never reuses anything.
+async function releaseHashes(){
+  if(!version||repair)return null;
+  try{
+    const response=await fetch(new URL(hashesPath+'?v='+version,self.location.href),{cache:'no-store'});
+    const hashes=response.ok?await response.json():null;
+    return typeof hashes?.['/']==='string'?hashes:null;
+  }catch{return null;}
+}
+// Copy files whose hash is unchanged from earlier release caches; return the paths still to download.
+async function reuseUnchanged(cache,paths,hashes){
+  if(!hashes)return paths;
+  const left=new Set(paths);
+  try{
+    for(const key of (await caches.keys()).reverse()){
+      if(!key.startsWith('atlcs-static-')||key===STATIC_CACHE||key.includes('-repair-')||!left.size)continue;
+      const old=await caches.open(key);
+      const before=await old.match(new URL(hashesPath,self.location.href).href).then(response=>response?.json()).catch(()=>null);
+      if(!before)continue;
+      await Promise.all([...left].map(async path=>{
+        if(!hashes[path]||before[path]!==hashes[path])return;
+        const url=new URL(path,self.location.href).href,response=await old.match(url);
+        if(!response?.ok||response.redirected)return;
+        await cache.put(url,response);
+        left.delete(path);
+      }));
+    }
+  }catch{/* Anything not copied is downloaded. */}
+  return [...left];
+}
+async function fillAccountFiles(cache,hashes){
   const paths=shellFiles.filter(accountAsset);
   const missing=(await Promise.all(paths.map(async path=>(await cache.match(path))?null:path))).filter(Boolean);
-  await cache.addAll(missing.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
+  const download=await reuseUnchanged(cache,missing,hashes===undefined?await releaseHashes():hashes);
+  await cache.addAll(download.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
 }
 // Opening a chapter or song index reads several account files at once: share one sign-in check,
 // and keep a signed-in answer for 30 seconds (a signed-out answer is never kept).
@@ -39,6 +74,13 @@ self.addEventListener('message',event=>{
   if(event.data?.type==='acs-cache-account-shell')event.waitUntil((async()=>{
     if(await signedIn())await fillAccountFiles(await caches.open(STATIC_CACHE));
   })().catch(()=>{}));
+  if(event.data?.type==='acs-cache-staff-shell')event.waitUntil((async()=>{
+    if(!version||!await signedIn())return;
+    const cache=await caches.open(STATIC_CACHE);
+    const missing=(await Promise.all([...STAFF_SHELL].map(async path=>(await cache.match(new URL(path,self.location.href).href))?null:path))).filter(Boolean);
+    const download=await reuseUnchanged(cache,missing,await releaseHashes());
+    await cache.addAll(download.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
+  })().catch(()=>{}));
 });
 async function checkShellVersion(){
   if(!version)return;
@@ -49,9 +91,15 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
   // An old registration may be rechecked after a deploy. Keep it out of the active cache.
   await checkShellVersion();
   const cache=await caches.open(STATIC_CACHE);
-  const paths=shellFiles.filter(path=>!accountAsset(path));
+  const hashes=await releaseHashes();
+  const paths=await reuseUnchanged(cache,shellFiles.filter(path=>!accountAsset(path)&&!STAFF_SHELL.has(path)),hashes);
+  // Files this device already holds carry over when unchanged: Team files on a staff device, and the
+  // signed-in files (Bible text, song indexes), whose reads are still checked when they are served.
+  await reuseUnchanged(cache,[...STAFF_SHELL,...shellFiles.filter(accountAsset)],hashes);
   await cache.addAll(paths.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
-  if(await signedIn())await fillAccountFiles(cache);
+  if(await signedIn())await fillAccountFiles(cache,hashes);
+  // The next release compares its hashes with these.
+  if(hashes)await cache.put(new URL(hashesPath,self.location.href).href,Response.json(hashes));
   await checkShellVersion();
   await self.skipWaiting();
 })()));
@@ -278,9 +326,21 @@ self.addEventListener('fetch',event=>{
         }
       }catch{}
     }
+    // Other files (pictures, legal pages) show the saved copy at once and refresh it in the background.
+    if(!shellAsset&&!bibleAsset&&!accountAsset(u.pathname)&&req.mode!=='navigate'){
+      try{
+        const saved=await cache?.match(req);
+        if(saved){
+          cacheWrite=fetch(req).then(res=>{
+            if(res.status===200&&!res.redirected&&!/\b(?:private|no-store)\b/i.test(res.headers.get('cache-control')||''))return cache.put(req,res);
+          }).catch(()=>{});
+          return saved;
+        }
+      }catch{}
+    }
     try{
       const res=await fetch(req);
-      if(cache&&!shellAsset&&res.status===200&&!res.redirected&&!/^(?:audio|video)\//i.test(res.headers.get('content-type')||'')&&
+      if(cache&&(!shellAsset||STAFF_SHELL.has(u.pathname)&&!u.search)&&res.status===200&&!res.redirected&&!/^(?:audio|video)\//i.test(res.headers.get('content-type')||'')&&
         !/\b(?:private|no-store)\b/i.test(res.headers.get('cache-control')||'')) {
         cacheWrite=cache.put(req,res.clone()).catch(()=>{});
       }

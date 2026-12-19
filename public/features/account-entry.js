@@ -15,7 +15,10 @@ export function accountEntry(){
         event.ports[0]?.postMessage(valid);
       }
     });
-    navigator.serviceWorker?.ready.then(reg=>reg.active?.postMessage({type:'acs-cache-account-shell'})).catch(()=>{});
+    navigator.serviceWorker?.ready.then(reg=>{
+      reg.active?.postMessage({type:'acs-cache-account-shell'});
+      if(initialProfile.staff)reg.active?.postMessage({type:'acs-cache-staff-shell'});
+    }).catch(()=>{});
     document.body.removeAttribute('data-account-entry');
     return true;
   }

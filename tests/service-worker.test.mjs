@@ -130,3 +130,27 @@ test('editor files are saved once, verified against their address, and served wi
  await Promise.all(work);
  assert.deepEqual([...stored.keys()],[url('engine two')]);
 });
+
+test('an update copies unchanged shell files from the previous release and leaves Team files to staff',async()=>{
+ const handlers={},stores=new Map(),downloaded=[];
+ const store=name=>{if(!stores.has(name))stores.set(name,new Map());const files=stores.get(name);return {
+  match:async key=>files.get(typeof key==='string'?key:key.url)?.clone(),put:async(key,res)=>{files.set(typeof key==='string'?key:key.url,res);},
+  addAll:async items=>{for(const item of items){downloaded.push(new URL(item.url).pathname);files.set(item.url,new Response('new '+item.url));}}};};
+ const at=path=>'https://example.test'+path;
+ const old=store('atlcs-static-old');
+ await old.put(at('/shell-hashes.json'),Response.json({'/':'same','/app.js':'same','/ui.js':'old','/features/staff.js':'same'}));
+ for(const path of ['/','/app.js','/ui.js','/features/staff.js'])await old.put(at(path),new Response('old '+path));
+ const hashes={'/':'same','/app.js':'same','/ui.js':'new','/features/staff.js':'same'};
+ const self={location:{href:'https://example.test/sw.js?v=next',origin:'https://example.test'},addEventListener:(name,fn)=>handlers[name]=fn,skipWaiting:async()=>{}};
+ vm.runInNewContext(source,{self,URL,Request,Response,caches:{open:async name=>store(name),keys:async()=>[...stores.keys()]},
+  fetch:async url=>String(url.url??url).includes('shell-hashes')?Response.json(hashes):Response.json({version:'next',signedIn:false})});
+ let install;handlers.install({waitUntil:p=>install=p});await install;
+ const next=store('atlcs-static-next');
+ assert.equal(await (await next.match(at('/app.js'))).text(),'old /app.js');
+ assert.equal(await (await next.match(at('/features/staff.js'))).text(),'old /features/staff.js');
+ assert.ok(!downloaded.includes('/app.js')&&!downloaded.includes('/'));
+ assert.ok(downloaded.includes('/ui.js'));
+ // Team files are never downloaded at install.
+ assert.ok(!downloaded.some(path=>/staff|library-/.test(path)));
+ assert.deepEqual(await (await next.match(at('/shell-hashes.json'))).json(),hashes);
+});

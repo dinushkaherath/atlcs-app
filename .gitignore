@@ -5,6 +5,7 @@
 /node_modules/
 .DS_Store
 /public/version.json
+/public/shell-hashes.json
 
 # Local runtime data
 .preview/
