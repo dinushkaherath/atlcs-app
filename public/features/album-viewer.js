@@ -479,7 +479,15 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     dialog.classList.remove('album-viewer-immersive');
     panel.scrollIntoView({behavior:reduced()?'auto':'smooth',block:'start'});
   }
-  function toggleChrome(){dialog.classList.toggle('album-viewer-immersive');}
+  // In full screen a tap brings the bar back for a few seconds.
+  let chromeTimer=0;
+  function toggleChrome(){
+    clearTimeout(chromeTimer);
+    const hidden=dialog.classList.toggle('album-viewer-immersive');
+    if(!hidden&&dialog.classList.contains('album-viewer-fullscreen'))chromeTimer=setTimeout(()=>{
+      if(dialog.classList.contains('album-viewer-fullscreen')&&!dialog.querySelector('.album-viewer-bar:focus-within'))dialog.classList.add('album-viewer-immersive');
+    },3500);
+  }
   // Neighbouring photos load ahead (their display copies, which the browser keeps, or else the originals as files),
   // so moving to them is instant; video posters load for the peek.
   function preload(){
@@ -551,6 +559,9 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   async function toggleFullscreen(){
     const on=!dialog.classList.contains('album-viewer-fullscreen');
     dialog.classList.toggle('album-viewer-fullscreen',on);
+    // Touch screens start full screen with the bar hidden (a tap shows it); leaving it shows everything again.
+    clearTimeout(chromeTimer);
+    dialog.classList.toggle('album-viewer-immersive',on&&!hover());
     find('[data-fullscreen]').setAttribute('aria-pressed',String(on));
     find('[data-fullscreen]').innerHTML=icon(on?'minimize':'fullscreen');
     try{

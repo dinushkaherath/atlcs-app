@@ -518,8 +518,14 @@ dialog.album-viewer::backdrop{background:#000}
 .album-viewer-strip i{position:absolute;right:3px;bottom:3px;display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:#000a}
 .album-viewer-strip i svg{width:9px;height:9px}
 /* Tapping the picture (or full screen) leaves only the picture. */
-.album-viewer-immersive .album-viewer-bar,.album-viewer-fullscreen .album-viewer-bar{opacity:0;pointer-events:none;position:absolute;inset:0 0 auto 0;z-index:3;transform:translateY(-8px)}
-.album-viewer-fullscreen:hover .album-viewer-bar,.album-viewer-fullscreen .album-viewer-bar:focus-within{opacity:1;pointer-events:auto;transform:none;background:linear-gradient(#000c,transparent);border:0}
+/* Hidden controls: the bar floats over the picture. In full screen a tap shows it (touch) or the pointer does (mouse). */
+.album-viewer-immersive .album-viewer-bar,.album-viewer-fullscreen .album-viewer-bar{position:absolute;inset:0 0 auto 0;z-index:3;background:linear-gradient(#000d,#0000);border:0;padding-bottom:24px}
+.album-viewer-immersive .album-viewer-bar{opacity:0;pointer-events:none;transform:translateY(-8px)}
+@media(hover:hover) and (pointer:fine){
+  .album-viewer-fullscreen .album-viewer-bar{opacity:0;pointer-events:none;transform:translateY(-8px)}
+  .album-viewer-fullscreen:hover .album-viewer-bar,.album-viewer-fullscreen .album-viewer-bar:focus-within{opacity:1;pointer-events:auto;transform:none}
+}
+.album-viewer-immersive .album-viewer-hint,.album-viewer-fullscreen .album-viewer-hint{top:auto;bottom:max(20px,env(safe-area-inset-bottom))}
 .album-viewer-immersive .album-viewer-strip,.album-viewer-fullscreen .album-viewer-strip,.album-viewer-immersive .album-zoom-controls{opacity:0;pointer-events:none}
 .album-viewer-immersive[open],.album-viewer-fullscreen[open]{grid-template-rows:0 minmax(0,1fr)}
 .album-viewer-fullscreen .album-viewer-body{grid-template-columns:minmax(0,1fr) 0}
@@ -559,8 +565,10 @@ dialog.album-viewer-immersive,dialog.album-viewer-fullscreen{background:#000}
   .album-viewer-hide-info .album-viewer-info{visibility:visible}
   /* The picture and strip fill the screen except a peek that shows who added it. */
   .album-viewer-main{height:calc(var(--acs-presentation-height,100dvh) - 61px - 76px);min-height:300px}
-  .album-viewer-immersive .album-viewer-main{height:var(--acs-presentation-height,100dvh)}
-  .album-viewer-immersive .album-viewer-body{overflow:hidden}
+  .album-viewer-immersive .album-viewer-main,.album-viewer-fullscreen .album-viewer-main{height:var(--acs-presentation-height,100dvh)}
+  .album-viewer-immersive .album-viewer-body,.album-viewer-fullscreen .album-viewer-body{overflow:hidden}
+  .album-viewer-fullscreen .album-viewer-info{display:none}
+  .album-viewer-hint{left:12px;right:12px;width:fit-content;max-width:calc(100% - 24px);margin-inline:auto;transform:none;white-space:normal;text-align:center}
   .album-viewer-media{padding:4px 0}
   .album-viewer-peek{padding:4px 0}
   .album-video-controls{left:4px;right:4px;bottom:4px;padding:4px 6px;gap:2px}
@@ -569,6 +577,15 @@ dialog.album-viewer-immersive,dialog.album-viewer-fullscreen{background:#000}
   .album-viewer-strip button{width:46px;height:46px}
   .album-viewer-info{border-left:0;border-top:1px solid var(--viewer-line);border-radius:16px 16px 0 0;min-height:60%}
   .album-viewer-who{order:-1}
+}
+/* Phones on their side: the picture takes the height under the bar (details are a scroll away), clear of the notch. */
+@media(max-width:899px) and (orientation:landscape) and (max-height:560px){
+  .album-viewer-main{height:calc(var(--acs-presentation-height,100dvh) - 61px);min-height:0}
+  .album-viewer-media,.album-viewer-peek{padding:2px max(0px,env(safe-area-inset-right)) 2px max(0px,env(safe-area-inset-left))}
+  .album-zoom-frame{inset:2px env(safe-area-inset-right,0px) 2px env(safe-area-inset-left,0px)}
+  .album-viewer-strip{padding-top:5px;padding-bottom:max(5px,env(safe-area-inset-bottom))}
+  .album-viewer-strip button{width:40px;height:40px}
+  .album-viewer-info{min-height:0}
 }
 @media(prefers-reduced-motion:reduce){
   .album-slide-next,.album-slide-prev,.album-viewer-hint{animation:none}
