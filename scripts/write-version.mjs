@@ -1,7 +1,14 @@
 import {createHash} from 'node:crypto';
+import {existsSync} from 'node:fs';
 import {lstat,readdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {minifyPublic} from './minify-public.mjs';
+
+// Workers Builds runs this twice (its build command, then wrangler's [build]). After the first run the
+// files are minified, so a second run would give the release a different version: leave it as it is.
+const built='.acs-built';
+const ci=process.env.WORKERS_CI==='1';
+if(ci&&existsSync(built)){console.log('Version and minified files already written.');process.exit(0);}
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const revisions={};
@@ -60,3 +67,4 @@ async function hashFiles(dir){
 }
 await hashFiles('public');
 await writeFile('public/shell-hashes.json',JSON.stringify(fileHashes)+'\n');
+if(ci)await writeFile(built,'');
