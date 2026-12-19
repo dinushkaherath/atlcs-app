@@ -45,7 +45,8 @@ with sync_playwright() as p:
         page.goto(base + '/#home')
         setup = page.get_by_role('dialog', name='Set up ACS on this device')
         setup.get_by_role('button', name='Got it').click()
-        image = page.locator('.home-welcome-photo')
+        # The photo fading in is the last one; the previous photo is removed when the fade ends.
+        image = page.locator('.home-welcome-photo').last
         opener = page.locator('[data-photo-open]')
         # Random value 0.5 shuffles four photos into the order 0, 3, 1, 2.
         expect(image).to_have_attribute('src', preview)

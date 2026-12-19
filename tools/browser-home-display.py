@@ -19,6 +19,12 @@ assert urlsplit(ACS).hostname in ('localhost', '127.0.0.1') and DB.is_file()
 INIT = "localStorage.setItem('atlcs:browser-setup-opt-out','1');localStorage.setItem('atlcs:welcome-guide-seen','1');localStorage.setItem('atlcs:admin-guide-seen','1');"
 
 
+WATCH_FADE = """addEventListener('DOMContentLoaded', () => new MutationObserver(changes => {
+  for (const change of changes) for (const node of change.addedNodes)
+    if (node.classList?.contains('is-entering')) window.__entering = true;
+}).observe(document.body, {childList: true, subtree: true}));"""
+
+
 def wait_for(page, check, tries=60):
     for _ in range(tries):
         if check():
@@ -93,6 +99,35 @@ with sync_playwright() as p:
         viewer = page.get_by_role('dialog').locator('img').first
         expect(viewer).to_be_visible()
         assert wait_for(page, lambda: viewer.evaluate('i => i.complete && i.naturalWidth') == 3000), viewer.evaluate('i => [i.src, i.naturalWidth]')
+        # With motion on and a slow photo: the soft preview shows first, the photo fades in over it,
+        # and afterwards only the photo remains. The viewer opens at once with the copy on screen.
+        held = []
+        slow = browser.new_context(storage_state=state, viewport={'width': 390, 'height': 844}, device_scale_factor=3,
+                                   service_workers='block')
+        slow.add_init_script(INIT)
+        slow.add_init_script(WATCH_FADE)
+        released = []
+        slow.route('**/api/home-photos/' + photo + '?w=*', lambda route: route.continue_() if released else held.append(route))
+        sp = slow.new_page()
+        sp.on('pageerror', lambda e: errors.append(str(e)))
+        sp.goto(ACS + '/#home')
+        soft = sp.locator('img.home-welcome-photo.is-preview')
+        expect(soft).to_have_count(1)
+        assert 'blur' in soft.evaluate('i => getComputedStyle(i).filter'), soft.evaluate('i => getComputedStyle(i).filter')
+        assert wait_for(sp, lambda: len(held) > 0)
+        released.append(True)
+        for route in held:
+            route.continue_()
+        photos = sp.locator('img.home-welcome-photo')
+        settled = "i => !i.classList.contains('is-preview') && !i.classList.contains('is-entering')"
+        assert wait_for(sp, lambda: photos.count() == 1 and photos.first.evaluate(settled)), photos.count()
+        assert sp.evaluate('() => window.__entering === true'), 'the photo did not fade in'
+        assert photos.first.evaluate('i => i.naturalWidth') == 1280
+        sp.locator('[data-photo-open]').click()
+        opened = sp.get_by_role('dialog').locator('img').first
+        assert wait_for(sp, lambda: opened.evaluate('i => !i.hidden && i.naturalWidth > 0')), 'viewer stayed empty'
+        assert wait_for(sp, lambda: opened.evaluate('i => i.naturalWidth') == 3000)
+        slow.close()
         assert not errors, errors
         print(engine, 'Home display copies passed', {'original': result['size'], 'shown': sizes[shown]})
         browser.close()

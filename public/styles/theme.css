@@ -215,6 +215,11 @@ html[data-theme=dark] .daily .outline{color:#fff}
 .home-compact .home-summary{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:flex-end;padding:24px;min-height:clamp(150px,20vw,218px);border-radius:16px;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .home-welcome-photo,.home-summary::after{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
 .home-welcome-photo{object-fit:cover;object-position:center 54%}
+/* The 128 px preview is shown soft, not as stretched blocks; the photo then fades in over it. */
+.home-welcome-photo.is-preview{filter:blur(14px);transform:scale(1.08)}
+.home-welcome-photo.is-entering{animation:home-photo-in .6s ease-out both}
+@keyframes home-photo-in{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.home-welcome-photo.is-entering{animation:none}}
 .home-summary::after{content:"";background:linear-gradient(0deg,#0008 0%,#0003 32%,#0001 55%,transparent 75%)}
 .home-welcome-copy{width:100%;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;pointer-events:none}
 .home-compact .home-summary h1{font-size:clamp(1.55rem,calc(4vw * var(--app-text-scale,1)),2.65rem);margin:0;line-height:1.2}

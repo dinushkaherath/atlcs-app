@@ -120,10 +120,24 @@ function wireWelcomePhotos(root){
   function loadFull(src,priority='auto'){
     const full=image.cloneNode(false);
     full.removeAttribute('src');
+    full.classList.remove('is-preview','is-entering');
     full.fetchPriority=priority;
     full.dataset.photo=src;
     full.src=fitted(src);
     return {src,full,ready:full.decode().then(()=>full,()=>null)};
+  }
+  // The decoded photo fades in over whatever is showing (the soft preview or the previous photo),
+  // which is removed once the fade ends. Reduce Motion swaps at once.
+  function swapIn(full){
+    const old=image;
+    image=full;
+    if(motion.matches||!old.getAttribute('src')){old.replaceWith(full);return;}
+    full.classList.add('is-entering');
+    old.after(full);
+    let removed=false;
+    const done=()=>{if(removed)return;removed=true;old.remove();full.classList.remove('is-entering');};
+    full.addEventListener('animationend',done,{once:true});
+    setTimeout(done,900);
   }
   function preloadNext(){
     if(sources.length<2)return;
@@ -154,7 +168,7 @@ function wireWelcomePhotos(root){
     // Only the first photo needs a placeholder. Keep the current photo sharp
     // during later transitions, even if the next download takes longer.
     const placeholder=opener.disabled&&preview?setTimeout(()=>{
-      if(active()){displayedPhoto=photo;centerLine=photo.centerLine;image.src=preview;align();}
+      if(active()){displayedPhoto=photo;centerLine=photo.centerLine;image.classList.add('is-preview');image.src=preview;align();}
     },180):undefined;
     let full=await pending.ready;
     clearTimeout(placeholder);
@@ -164,8 +178,7 @@ function wireWelcomePhotos(root){
       if(!active())return;
     }
     if(full){
-      image.replaceWith(full);
-      image=full;
+      swapIn(full);
       centerLine=full.dataset.photo===photo.src?photo.centerLine:null;
       watchImage();
       opener.disabled=false;
@@ -177,6 +190,7 @@ function wireWelcomePhotos(root){
       }
     }else if(preview){
       centerLine=photo.centerLine;
+      image.classList.add('is-preview');
       image.src=preview;
       align();
       opener.disabled=true;
@@ -233,7 +247,8 @@ function wireWelcomePhotos(root){
       setControlsVisible(true);
       return;
     }
-    viewer.open(image.dataset.photo&&displayedPhoto?.src===image.dataset.photo?image.dataset.photo:image.currentSrc||image.src,opener);
+    const fitted=image.dataset.photo&&displayedPhoto?.src===image.dataset.photo;
+    viewer.open(fitted?image.dataset.photo:image.currentSrc||image.src,opener,undefined,undefined,fitted?image.currentSrc||image.src:null);
     syncRotation();
   };
   document.addEventListener('click',event=>{

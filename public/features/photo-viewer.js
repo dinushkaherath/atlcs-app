@@ -222,7 +222,10 @@ export function createPhotoViewer(host,{label='Photo',filename='photo',fallback,
     }
   };
 
-  function show(src,alt=label,name=filename){
+  let showing=0;
+  // With a placeholder (a smaller copy already on screen) the viewer opens at once and switches to
+  // the original only after it has fully decoded, so a large photo is never painted in pieces.
+  function show(src,alt=label,name=filename,placeholder=null){
     activeFilename=name;
     zoom=1;
     filling=false;
@@ -233,13 +236,25 @@ export function createPhotoViewer(host,{label='Photo',filename='photo',fallback,
     resetSave();
     source=src;
     image.alt=alt;
-    image.src=src;
+    const request=++showing;
+    if(placeholder&&placeholder!==src){
+      image.src=placeholder;
+      const full=new Image();
+      full.src=src;
+      const swap=()=>{if(request===showing&&dialog.open)image.src=src;};
+      full.decode().then(swap,swap);
+    }else image.src=src;
   }
   image.addEventListener('load',()=>{
     if(!dialog.open)return;
-    image.hidden=false;
-    sizePhoto();
-    void prepareSave();
+    const request=showing;
+    // Show the picture once decoded; a still-loading photo is drawn in tiles on some phones.
+    (image.decode?image.decode():Promise.resolve()).catch(()=>{}).then(()=>{
+      if(!dialog.open||request!==showing)return;
+      image.hidden=false;
+      sizePhoto();
+      if(image.getAttribute('src')===source)void prepareSave();
+    });
   });
   image.addEventListener('error',()=>{
     if(!dialog.open)return;
@@ -270,14 +285,14 @@ export function createPhotoViewer(host,{label='Photo',filename='photo',fallback,
   }
   return {
     get openState(){return dialog.open;},
-    open(src,button,alt,name){
+    open(src,button,alt,name,placeholder){
       opener=button;
       if(!dialog.open){
         host.append(dialog);
         showDialog(dialog);
         resize.observe(stage,{box:'border-box'});
       }
-      show(src,alt,name);
+      show(src,alt,name,placeholder);
     },
     show,
     setPosition(index,total){
