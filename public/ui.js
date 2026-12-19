@@ -51,6 +51,7 @@ const paths = {
   zoomOut:'<circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5M7 10h6"/>',
   info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/>',
   gridLarge:'<rect x="4" y="4" width="7" height="7" rx="1.2"/><rect x="13" y="4" width="7" height="7" rx="1.2"/><rect x="4" y="13" width="7" height="7" rx="1.2"/><rect x="13" y="13" width="7" height="7" rx="1.2"/>',
+  square:'<rect x="4.5" y="4.5" width="15" height="15" rx="2"/>',
   gridSmall:'<path d="M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4zM4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z"/>',
   clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   settings:'<path d="m10 3-.5 2.4-1.7 1-2.3-.8L3.5 9l1.8 1.6v2.8L3.5 15l2 3.4 2.3-.8 1.7 1 .5 2.4h4l.5-2.4 1.7-1 2.3.8 2-3.4-1.8-1.6v-2.8L20.5 9l-2-3.4-2.3.8-1.7-1L14 3z"/><circle cx="12" cy="12" r="3"/>',

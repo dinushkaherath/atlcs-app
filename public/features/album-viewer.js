@@ -22,6 +22,8 @@ const initial=name=>esc(name.trim()[0]?.toUpperCase()??'?');
 const infoKey='album-viewer-info';
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 const thumbOf=entry=>entry.thumb||entry.mime.startsWith('image/');
+// The preview's address carries its version, so a replaced preview is not served from the browser's cache.
+export const thumbQuery=entry=>'?size=thumb'+(entry.thumbVersion?'&v='+entry.thumbVersion:'');
 // Photos up to this size are fetched as files: originals are not cached by the browser, so this is what lets the
 // next and previous photos load ahead and show at once, and on iPhone and iPad the same file is what Save to Photos shares.
 const photoFetchLimit=60*1048576;
@@ -42,6 +44,19 @@ export async function displayCopy(source,width,height){
   return blob;
 }
 export const wantsDisplay=mime=>mime==='image/jpeg'||mime==='image/webp';
+// Grid previews: a JPEG at most this many pixels on its long side, sharp in the larger justified rows on high-density screens.
+// Previews made before this size are replaced when their uploader or a manager opens the item.
+export const previewSide=960;
+export async function previewCopy(source,width,height){
+  const scale=Math.min(1,previewSide/Math.max(width,height)),canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+  const context=canvas.getContext('2d');
+  context.imageSmoothingQuality='high';
+  context.drawImage(source,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.82));
+  canvas.width=canvas.height=0;
+  return blob;
+}
 
 const mutedKey='album-video-muted';
 // Reactions, in the order they are offered. The server keeps the same names.
@@ -59,7 +74,7 @@ function since(time){
 }
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute,onSocial}){
+export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute,onSocial,onPreview}){
   const library=photoLibrary();
   const dialog=document.createElement('dialog');
   dialog.className='album-viewer';
@@ -326,7 +341,21 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     return ready;
   }
   // Photos added before display copies existed get one the first time their uploader or a manager opens them.
-  const backfilled=new Set();
+  const backfilled=new Set(),refreshed=new Set();
+  // A preview smaller than the current preview size is made again from the picture on screen.
+  function refreshPreview(entry,image,preview){
+    if(refreshed.has(entry.id)||!(entry.mine||album.canManage)||!preview?.naturalWidth)return;
+    const width=image.naturalWidth,height=image.naturalHeight,want=Math.min(previewSide,Math.max(width,height));
+    if(Math.max(preview.naturalWidth,preview.naturalHeight)>=want*.95)return;
+    refreshed.add(entry.id);
+    setTimeout(async()=>{
+      try{
+        const blob=await previewCopy(image,width,height);
+        const response=await fetch(url(album.id,entry.id,'/thumb'),{method:'PUT',body:blob,headers:{'Content-Type':'image/jpeg'}});
+        if(response.ok){const {version}=await response.json().catch(()=>({}));entry.thumb=true;entry.thumbVersion=version??entry.thumbVersion;onPreview?.(entry);}
+      }catch{}
+    },1200);
+  }
   function backfill(entry,image){
     if(entry.display||backfilled.has(entry.id)||!(entry.mine||album.canManage)||!wantsDisplay(entry.mime))return;
     const width=image.naturalWidth,height=image.naturalHeight;
@@ -349,7 +378,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     onSwipeUp:()=>revealInfo()
   });
   function drawPhoto(entry){
-    const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+    const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,thumbQuery(entry)):'';
     // With a display copy the viewer shows it (sharp at screen size and quick to load), and fetches the original only
     // when a zoom shows more detail than the copy has. Without one, the original is shown, fetched as a file.
     const display=entry.display?url(album.id,entry.id,'?size=display'):'';
@@ -398,6 +427,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     let shown;
     const visible=new Promise(resolve=>{shown=resolve;});
     const done=()=>{
+      if(previewImage?.complete)refreshPreview(entry,full,previewImage);
       // The display copy is smaller than the original; the zoom limits follow the original's own size.
       if(!entry.width||!full.src.includes('size=display'))zoom?.setSize(entry.width||full.naturalWidth,entry.height||full.naturalHeight);
       full.classList.add('is-ready');loading?.remove();loading=null;shown();
@@ -431,7 +461,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   // Videos get their own controls so the same swipes work over them: sideways to move, down to close.
   // A tap shows or hides the controls on touch screens; a click plays or pauses with a mouse.
   function drawVideo(entry){
-    const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+    const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,thumbQuery(entry)):'';
     const pip=Boolean(document.pictureInPictureEnabled);
     find('[data-hint]').hidden=true;
     media.innerHTML=`<div class="album-video" data-video-box>
@@ -524,7 +554,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     if(!entry){clearPeek();return;}
     if(peek.dataset.id!==entry.id){
       peek.dataset.id=entry.id;
-      const record=files.get(entry.id),source=entry.display?url(album.id,entry.id,'?size=display'):record?.file?record.url:thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+      const record=files.get(entry.id),source=entry.display?url(album.id,entry.id,'?size=display'):record?.file?record.url:thumbOf(entry)?url(album.id,entry.id,thumbQuery(entry)):'';
       peek.innerHTML=source?`<img alt="" src="${esc(source)}" decoding="async">`:`<span>${icon(entry.mime.startsWith('video/')?'video':'photo')}</span>`;
       if(entry.mime.startsWith('video/'))peek.insertAdjacentHTML('beforeend',`<i>${icon('play')}</i>`);
     }
@@ -633,7 +663,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       if(!neighbour)continue;
       if(neighbour.display){const image=new Image();image.decoding='async';image.src=url(album.id,neighbour.id,'?size=display');}
       else if(neighbour.mime.startsWith('image/')&&neighbour.size<=photoFetchLimit)fileFor(neighbour);
-      else if(thumbOf(neighbour)&&offset!==2)new Image().src=url(album.id,neighbour.id,'?size=thumb');
+      else if(thumbOf(neighbour)&&offset!==2)new Image().src=url(album.id,neighbour.id,thumbQuery(neighbour));
     }
   }
   // The strip of thumbnails is redrawn only when the list grows or shrinks.
@@ -644,7 +674,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     if(stripCount!==entries.length){
       stripCount=entries.length;
       strip.innerHTML=entries.map((entry,i)=>`<button type="button" data-index="${i}" aria-label="${esc((entry.mime.startsWith('image/')?'Photo ':'Video ')+(i+1)+': '+(entry.caption||entry.name))}">`+
-        (thumbOf(entry)?`<img alt="" loading="lazy" decoding="async" src="${esc(url(album.id,entry.id,'?size=thumb'))}">`:`<span>${icon('video')}</span>`)+
+        (thumbOf(entry)?`<img alt="" loading="lazy" decoding="async" src="${esc(url(album.id,entry.id,thumbQuery(entry)))}">`:`<span>${icon('video')}</span>`)+
         (entry.mime.startsWith('video/')?`<i aria-hidden="true">${icon('play')}</i>`:'')+'</button>').join('');
     }
     for(const button of strip.querySelectorAll('[aria-current]'))button.removeAttribute('aria-current');

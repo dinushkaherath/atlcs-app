@@ -90,11 +90,11 @@ async function people(db,id,includeViewers){
 }
 
 const itemColumns=`i.id,i.name,i.caption,i.mime,i.size,i.width,i.height,i.taken_at,i.created_at,i.uploader_id,i.duration,i.camera,
-  i.thumb_key IS NOT NULL AS thumb,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader,
+  i.thumb_key IS NOT NULL AS thumb,substr(i.thumb_key,-8) AS thumb_v,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader,
   (SELECT count(*) FROM shared_album_reactions r WHERE r.item_id=i.id) AS reactions,(SELECT count(*) FROM shared_album_comments c WHERE c.item_id=i.id) AS comments`;
 const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.caption,mime:row.mime,size:row.size,
   width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
-  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId,
+  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),thumbVersion:row.thumb_v??null,display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId,
   reactions:row.reactions??0,comments:row.comments??0});
 
 // Items by when they were added, or by when they were taken (the photo's own date, or when it was added if it has none).
@@ -512,7 +512,7 @@ async function itemRoute(request,env,ctx,identity,access,itemId,action){
       if(!result.meta.changes)throw new RequestError('Photo not found.',404);
     }catch(error){await bucket.delete(key).catch(()=>{});throw error;}
     ctx?.waitUntil?.(drainMediaDeletions(env));
-    return json({ok:true});
+    return json({ok:true,version:key.slice(-8)});
   }
   if(request.method==='PUT'&&!action){
     if(!mine&&!manager)throw new RequestError('Only the person who added this or an album manager can change it.',403);

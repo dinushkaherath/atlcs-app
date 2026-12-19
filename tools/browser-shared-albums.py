@@ -124,6 +124,7 @@ def run(engine):
           tile_width=v.locator('.album-tile').first.bounding_box()['width']
           assert tile_width>width/6,tile_width
           v.get_by_role('button',name='Larger tiles').click();expect(v.locator('[data-grid]')).to_have_attribute('data-density','0')
+          v.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
           assert v.locator('.album-tile').first.bounding_box()['width']>tile_width*1.15
           v.screenshot(path=OUT/('grid-large-%s-%d.png'%(engine,width)))
           v.get_by_role('button',name='Smaller tiles').click();v.get_by_role('button',name='Smaller tiles').click()
@@ -224,6 +225,8 @@ def run(engine):
           for x in (g,d2,v,o):x.context.close()
         browser.close()
     finally: p.terminate();p.wait(5)
+  # WebKit reports the version check that a reload cancels as an access control failure.
+  errors=[e for e in errors if not ('version.json' in e and 'access control checks' in e)]
   assert not errors,errors
 
 for engine in engines:

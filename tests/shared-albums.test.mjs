@@ -71,7 +71,10 @@ test('staff create albums and only people given access can upload', async()=>{
   assert.equal(original.status,200);
   assert.match(original.headers.get('content-disposition'),/IMG_1\.jpg/);
   assert.equal((await original.arrayBuffer()).byteLength,2048);
-  await expect(call('otherStaff','/'+id+'/items/'+item.id+'/thumb','PUT',jpeg(500,1),{'content-type':'image/jpeg'}));
+  const {version}=await expect(call('otherStaff','/'+id+'/items/'+item.id+'/thumb','PUT',jpeg(500,1),{'content-type':'image/jpeg'}));
+  // The preview's version changes with each new preview, so its address is not served from an old cache.
+  assert.equal(version.length,8);
+  assert.equal((await expect(call('member','/'+id))).items.find(i=>i.id===item.id).thumbVersion,version);
   const thumb=await call('member','/'+id+'/items/'+item.id+'?size=thumb');
   assert.equal((await thumb.arrayBuffer()).byteLength,500);
   assert.equal((await call('member','/'+id+'/items/'+item.id+'/thumb','PUT',jpeg(500,1),{'content-type':'image/jpeg'})).status,403);
