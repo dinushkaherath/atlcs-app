@@ -482,6 +482,7 @@ function albumPage(view,id,startItem){
       album:{id:album.id,title:album.title,canManage:album.canManage,get more(){return next!==null&&!single;},loadMore:()=>{if(next!==null&&!single&&!controller?.loading)void load(false);}},
       items:()=>single?[entry]:ordered(),index:list.findIndex(i=>i.id===entry.id),opener,
       onRoute:shown=>{route(shown);if(!shown)viewer=null;},
+      onSocial:changed=>{const shown=items.get(changed.id);if(shown&&shown!==changed){shown.reactions=changed.reactions;shown.comments=changed.comments;}syncSocialBadge(changed);},
       onCaption:changed=>{const tileButton=view.querySelector('.album-tile[data-item="'+changed.id+'"] button');if(tileButton)tileButton.title=changed.caption||changed.name;},
       onCover:async chosen=>{
         try{const result=await api(base(album.id),jsonRequest('PUT',{cover:chosen.id,revision:album.revision}));album={...album,...result.album};drawCover();notice('Album cover changed.');}
@@ -532,6 +533,20 @@ function albumPage(view,id,startItem){
   }
 
   // place: a new upload goes where the chosen order puts it, or waits for its page when that is not loaded yet.
+  // Reaction and comment counts in a tile's corner.
+  function socialBadge(item){
+    if(!item.reactions&&!item.comments)return '';
+    return '<span class="album-social-badge" aria-hidden="true">'+(item.reactions?'<span>'+icon('heart')+item.reactions+'</span>':'')+
+      (item.comments?'<span>'+icon('message')+item.comments+'</span>':'')+'</span>';
+  }
+  function syncSocialBadge(item){
+    const button=view.querySelector('.album-tile[data-item="'+item.id+'"] button');
+    if(!button)return;
+    button.querySelector('.album-social-badge')?.remove();
+    button.insertAdjacentHTML('beforeend',socialBadge(item));
+    const label=button.getAttribute('aria-label').replace(/, \d+ reactions?|, \d+ comments?/g,'');
+    button.setAttribute('aria-label',label+(item.reactions?', '+item.reactions+(item.reactions===1?' reaction':' reactions'):'')+(item.comments?', '+item.comments+(item.comments===1?' comment':' comments'):''));
+  }
   function tile(item,{place=false}={}){
     if(!view.querySelector('[data-grid]')||items.has(item.id))return;
     let before=null;
@@ -542,14 +557,15 @@ function albumPage(view,id,startItem){
     const grid=daySection(dateOf(item),before);
     items.set(item.id,item);
     const image=item.mime.startsWith('image/'),url=itemURL(album.id,item.id);
-    const label=(image?'View photo ':'Play video ')+(item.caption||item.name)+(item.duration?', '+durationLabel(item.duration):'')+', added by '+item.uploader;
+    const label=(image?'View photo ':'Play video ')+(item.caption||item.name)+(item.duration?', '+durationLabel(item.duration):'')+', added by '+item.uploader+
+      (item.reactions?', '+item.reactions+(item.reactions===1?' reaction':' reactions'):'')+(item.comments?', '+item.comments+(item.comments===1?' comment':' comments'):'');
     const article=document.createElement('article');
     article.className='gallery-tile album-tile';article.dataset.item=item.id;
     const preview=item.thumb||image?'<img loading="lazy" decoding="async" alt="" src="'+esc(url+'?size=thumb')+'">':
       '<video muted playsinline preload="metadata" data-src="'+esc(url)+'#t=0.1" aria-hidden="true"></video>';
     article.innerHTML='<button type="button" class="gallery-thumbnail" aria-label="'+esc(label)+'" title="'+esc(item.caption||item.name)+'">'+preview+
       (image?'':'<span class="gallery-video-badge album-duration" aria-hidden="true">'+icon('play')+(item.duration?'<span>'+durationLabel(item.duration)+'</span>':'')+'</span>')+'<span class="album-check" aria-hidden="true">'+icon('check')+'</span>'+
-      '<span class="album-tile-meta" aria-hidden="true"><strong>'+esc(item.uploader)+'</strong>'+(item.caption?'<span>'+esc(item.caption)+'</span>':'')+'</span></button>';
+      '<span class="album-tile-meta" aria-hidden="true"><strong>'+esc(item.uploader)+'</strong>'+(item.caption?'<span>'+esc(item.caption)+'</span>':'')+'</span>'+socialBadge(item)+'</button>';
     if(before&&before.parentElement===grid)grid.insertBefore(article,before);else grid.append(article);
     const button=article.querySelector('button'),video=article.querySelector('video[data-src]');
     if(video){if(thumbnailObserver)thumbnailObserver.observe(video);else{video.src=video.dataset.src;delete video.dataset.src;}}

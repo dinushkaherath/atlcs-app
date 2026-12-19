@@ -194,7 +194,7 @@ function notificationPreferences(view) {
 
 export const visibleNotifications=(items,showRead=false,keptVisible)=>items.filter(item=>
   showRead||item.read_at==null||keptVisible?.has(item.id));
-const inboxPath=/^#(?:(?:events|announcements|glimmers|play|glimmer-reports|albums)(?:\/[a-f0-9-]{36})?|(?:messages|direct-message)(?:\/[a-f0-9-]{36}(?:\/[1-9]\d*)?)?|admin(?:\/(?:feedback|membership|messages)(?:\/[a-f0-9-]{36})?)?|admin-messages|feedback\/[a-f0-9-]{36}|staff\/(?:today|calendar(?:\/week\/[1-9]\d*)?|students\/[a-f0-9-]{36})|finance|profile|bible|home|notifications)$/;
+const inboxPath=/^#(?:(?:events|announcements|glimmers|play|glimmer-reports|albums)(?:\/[a-f0-9-]{36})?|albums\/[a-f0-9-]{36}\/[a-f0-9-]{36}|(?:messages|direct-message)(?:\/[a-f0-9-]{36}(?:\/[1-9]\d*)?)?|admin(?:\/(?:feedback|membership|messages)(?:\/[a-f0-9-]{36})?)?|admin-messages|feedback\/[a-f0-9-]{36}|staff\/(?:today|calendar(?:\/week\/[1-9]\d*)?|students\/[a-f0-9-]{36})|finance|profile|bible|home|notifications)$/;
 export function notificationHref({path,title,id}) {
   path=canonicalGlimmerRoute(path);
   if (path==='#admin'&&title==='Community access request') return '#admin/membership';

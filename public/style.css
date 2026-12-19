@@ -558,6 +558,48 @@ dialog.album-viewer-immersive,dialog.album-viewer-fullscreen{background:#000}
 .album-save-photos.is-ready{animation:album-ready 1.2s ease-in-out infinite alternate}
 @keyframes album-ready{to{box-shadow:0 0 0 5px color-mix(in srgb,currentColor 18%,transparent)}}
 @media(prefers-reduced-motion:reduce){.album-save-photos.is-ready{animation:none}}
+/* Reactions and comments on a shared album item (features/album-viewer.js). */
+.album-react-button{position:relative}
+.album-react-button [data-react-count],.album-react-button [data-comment-badge]{position:absolute;right:3px;bottom:5px;min-width:14px;font-size:.66rem;font-weight:750;line-height:1;text-align:center}
+.album-react-button [data-react-count]:empty,.album-react-button [data-comment-badge]:empty{display:none}
+.album-react-button.is-reacted{color:#ff6b81}
+.album-react-button.is-reacted svg{fill:currentColor}
+.album-react-emoji{font-size:1.15rem;line-height:1}
+.album-social{display:flex;flex-direction:column;gap:10px}
+.album-reactions{display:flex;flex-wrap:wrap;gap:6px}
+.album-reaction{display:inline-flex;align-items:center;gap:4px;min-height:38px;min-width:44px;padding:0 10px;border-radius:999px;border:1px solid var(--viewer-line);background:transparent;color:inherit;font:inherit;cursor:pointer}
+.album-reaction>span{font-size:1.1rem;line-height:1}
+.album-reaction small{font-size:.8rem;font-weight:700;font-variant-numeric:tabular-nums}
+.album-reaction small:empty{display:none}
+.album-reaction:hover{background:#ffffff12}
+.album-reaction[aria-pressed=true]{background:#ffffff24;border-color:#ffffff66}
+.album-reacted{margin:0;color:var(--viewer-muted);font-size:.82rem}
+.album-reacted[hidden]{display:none}
+.album-comments-title{margin:6px 0 0;font-size:.95rem}
+.album-comments-title span{color:var(--viewer-muted);font-weight:500}
+.album-comments-earlier{margin:0;font-size:.8rem}
+.album-comments-earlier[hidden]{display:none}
+.album-comments{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+.album-comments>.muted{color:var(--viewer-muted);font-size:.86rem}
+.album-comment{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:start}
+.album-comment .library-share-avatar{width:30px;height:30px;font-size:.78rem}
+.album-comment-head{margin:0;font-size:.84rem}
+.album-comment-head time{color:var(--viewer-muted);font-size:.78rem}
+.album-comment-body{margin:2px 0 0;font-size:.92rem;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
+.album-comment .icon-button{min-width:36px;min-height:36px;color:var(--viewer-muted);background:transparent;border-color:transparent}
+.album-comment .icon-button:hover{color:#ff8a80;background:#ffffff12}
+.album-comment-form{display:flex;align-items:flex-end;gap:8px}
+.album-comment-form .field{flex:1;margin:0}
+.album-comment-form .field>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.album-viewer-info .album-comment-form textarea{resize:none;min-height:42px;max-height:160px;line-height:1.35}
+.album-comment-form .icon-button{min-width:42px;min-height:42px;border-radius:50%;background:#fff;color:#111;border-color:#fff}
+.album-comment-form .icon-button:disabled{opacity:.35}
+@media(max-width:400px){.album-viewer-bar [data-comments-jump]{display:none}}
+.album-social-badge{position:absolute;left:6px;bottom:6px;display:flex;gap:6px;padding:2px 7px;border-radius:999px;background:#000a;color:#fff;font-size:.72rem;font-weight:700;line-height:1.5;pointer-events:none}
+.album-social-badge span{display:inline-flex;align-items:center;gap:3px}
+.album-social-badge svg{width:11px;height:11px}
+.album-tile:hover .album-social-badge{opacity:0}
+.album-days[data-density="2"] .album-social-badge,.album-selecting .album-social-badge{display:none}
 .album-duration{width:auto;min-width:27px;padding:0 7px;border-radius:999px;gap:3px;display:flex;align-items:center;font-size:.74rem;font-weight:700}
 .album-duration svg{width:12px;height:12px}
 @media(max-width:899px){

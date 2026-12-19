@@ -159,3 +159,69 @@ test('items sort by date added or date taken', async()=>{
   assert.deepEqual(await names('taken-asc'),['a.jpg','c.jpg','b.jpg','none.jpg']);
   assert.equal((await call('staff','/'+id+'?sort=random')).status,400);
 });
+
+test('people who can open an album react to and comment on its items', async()=>{
+  const {call,accounts,db,settle}=albums();
+  const {id}=await expect(call('staff','','POST',{title:'Retreat'}),201);
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:'viewer'},{userId:accounts.otherStaff.id,role:'contributor'}],notify:false}));
+  const {item}=await expect(call('otherStaff','/'+id+'/items?name=a.jpg&type=image/jpeg','POST',jpeg(),{'content-type':'image/jpeg'}),201);
+  assert.equal(item.reactions,0);assert.equal(item.comments,0);
+  await settle();
+  db.prepare('DELETE FROM notification_inbox').run();
+  const social=path=>'/'+id+'/items/'+item.id+'/'+path;
+  // People without access to the album get 404 for everything.
+  assert.equal((await call('outsider',social('social'))).status,404);
+  assert.equal((await call('outsider',social('reaction'),'PUT',{reaction:'heart'})).status,404);
+  assert.equal((await call('outsider',social('comments'),'POST',{body:'Hi'})).status,404);
+  // A viewer reacts; choosing another reaction replaces it, choosing none removes it.
+  let state=await expect(call('member',social('reaction'),'PUT',{reaction:'heart'}));
+  assert.equal(state.mine,'heart');assert.equal(state.counts.heart,1);assert.equal(state.total,1);
+  state=await expect(call('member',social('reaction'),'PUT',{reaction:'fire'}));
+  assert.equal(state.counts.heart,0);assert.equal(state.counts.fire,1);
+  assert.equal((await call('member',social('reaction'),'PUT',{reaction:'angry'})).status,400);
+  await expect(call('staff',social('reaction'),'PUT',{reaction:'heart'}));
+  await settle();
+  // The uploader hears once per person per day, not on every change.
+  const reactNotices=db.prepare("SELECT user_id FROM notification_inbox WHERE title LIKE '%reacted%'").all();
+  assert.equal(reactNotices.length,2);
+  assert.equal(reactNotices.every(r=>r.user_id===accounts.otherStaff.id),true);
+  state=await expect(call('member',social('reaction'),'PUT',{reaction:null}));
+  assert.equal(state.mine,null);assert.equal(state.total,1);
+  // Comments: empty and overlong comments are refused; control characters are dropped.
+  assert.equal((await call('member',social('comments'),'POST',{body:'   '})).status,400);
+  assert.equal((await call('member',social('comments'),'POST',{body:'x'.repeat(1001)})).status,400);
+  state=await expect(call('member',social('comments'),'POST',{body:'What a day!\u0007\nSo good.'}),201);
+  assert.equal(state.comments.length,1);
+  assert.equal(state.comments[0].body,'What a day!\nSo good.');
+  assert.equal(state.comments[0].mine,true);assert.equal(state.comments[0].canDelete,true);
+  await settle();
+  // The uploader is told about the comment; the writer is not.
+  let commentNotices=db.prepare("SELECT user_id,path FROM notification_inbox WHERE title LIKE '%commented%'").all();
+  assert.deepEqual(commentNotices.map(r=>r.user_id),[accounts.otherStaff.id]);
+  assert.equal(commentNotices[0].path,'#albums/'+id+'/'+item.id);
+  // A reply tells the uploader and the earlier commenter.
+  const reply=await expect(call('otherStaff',social('comments'),'POST',{body:'Thanks!'}),201);
+  await settle();
+  commentNotices=db.prepare("SELECT user_id FROM notification_inbox WHERE title LIKE '%commented%' AND body='Thanks!'").all();
+  assert.deepEqual(commentNotices.map(r=>r.user_id),[accounts.member.id]);
+  // Counts appear in the album listing.
+  const listed=(await expect(call('member','/'+id))).items.find(i=>i.id===item.id);
+  assert.equal(listed.reactions,1);assert.equal(listed.comments,2);
+  // Viewers delete only their own comments; managers delete any.
+  const theirs=reply.comments.find(c=>!c.mine);
+  assert.equal(theirs.canDelete,false);
+  assert.equal((await call('member',social('comments')+'?comment='+reply.comments.find(c=>c.mine).id,'DELETE')).status,403);
+  await expect(call('member',social('comments')+'?comment='+theirs.id,'DELETE'));
+  state=await expect(call('staff',social('social')));
+  assert.equal(state.comments.length,1);assert.equal(state.comments[0].canDelete,true);
+  await expect(call('staff',social('comments')+'?comment='+state.comments[0].id,'DELETE'));
+  assert.equal((await call('staff',social('comments')+'?comment='+state.comments[0].id,'DELETE')).status,404);
+  // Someone removed from the album can no longer react or comment.
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:null}]}));
+  assert.equal((await call('member',social('comments'),'POST',{body:'Still here?'})).status,404);
+  // Removing the item removes its reactions and comments.
+  await expect(call('otherStaff',social('comments'),'POST',{body:'Last one'}),201);
+  await expect(call('otherStaff','/'+id+'/items/'+item.id,'DELETE'));
+  assert.equal(db.prepare('SELECT count(*) n FROM shared_album_comments').get().n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM shared_album_reactions').get().n,0);
+});

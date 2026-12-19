@@ -90,10 +90,12 @@ async function people(db,id,includeViewers){
 }
 
 const itemColumns=`i.id,i.name,i.caption,i.mime,i.size,i.width,i.height,i.taken_at,i.created_at,i.uploader_id,i.duration,i.camera,
-  i.thumb_key IS NOT NULL AS thumb,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader`;
+  i.thumb_key IS NOT NULL AS thumb,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader,
+  (SELECT count(*) FROM shared_album_reactions r WHERE r.item_id=i.id) AS reactions,(SELECT count(*) FROM shared_album_comments c WHERE c.item_id=i.id) AS comments`;
 const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.caption,mime:row.mime,size:row.size,
   width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
-  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId});
+  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId,
+  reactions:row.reactions??0,comments:row.comments??0});
 
 // Items by when they were added, or by when they were taken (the photo's own date, or when it was added if it has none).
 const sortOrders={
@@ -274,7 +276,8 @@ async function addItem(env,ctx,identity,access,item){
       body:'New '+(item.mime.startsWith('video/')?'videos and photos':'photos')+' in the shared album.',path:'#albums/'+access.album.id,key:claim.id});
   }
   return {id:item.id,name:item.name,mime:item.mime,size:item.size,width:item.width,height:item.height,takenAt:item.takenAt,createdAt:now,
-    duration:item.duration??null,camera:item.camera??null,caption:'',uploader:await actorName(db,identity.userId),thumb:false,mine:true,canRemove:true};
+    duration:item.duration??null,camera:item.camera??null,caption:'',uploader:await actorName(db,identity.userId),thumb:false,mine:true,canRemove:true,
+    reactions:0,comments:0};
 }
 
 function uploadFields(params,body){
@@ -376,12 +379,96 @@ const contentDisposition=(name,mime)=>{
   return 'attachment; filename="'+file.replace(/[^\x20-\x7e]|["\\]/g,'_')+'"; filename*=UTF-8\'\''+encodeURIComponent(file);
 };
 
+// Reactions (one per person) and comments. Anyone who can open the album can react and comment;
+// the person who wrote a comment and album managers can delete it.
+export const albumReactions=['heart','laugh','wow','pray','like','fire'];
+const maxComment=1000,commentPage=200;
+async function socialState(db,identity,item,manager){
+  const [{results:reactions},{results:comments}]=await Promise.all([
+    db.prepare(`SELECT r.user_id,r.reaction,coalesce(p.name,'') AS name FROM shared_album_reactions r LEFT JOIN profiles p ON p.user_id=r.user_id
+      WHERE r.item_id=? ORDER BY r.created_at DESC LIMIT 500`).bind(item.id).all(),
+    db.prepare(`SELECT * FROM (SELECT c.id,c.body,c.created_at,c.user_id,coalesce(p.name,'') AS name FROM shared_album_comments c
+      LEFT JOIN profiles p ON p.user_id=c.user_id WHERE c.item_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT ?) ORDER BY created_at,id`)
+      .bind(item.id,commentPage+1).all()]);
+  const counts=Object.fromEntries(albumReactions.map(key=>[key,0]));
+  for(const row of reactions)counts[row.reaction]++;
+  const total=(await db.prepare('SELECT count(*) AS n FROM shared_album_comments WHERE item_id=?').bind(item.id).first()).n;
+  return {counts,total:reactions.length,mine:reactions.find(row=>row.user_id===identity.userId)?.reaction??null,
+    people:reactions.slice(0,100).map(row=>({name:row.name||'ACS member',reaction:row.reaction,mine:row.user_id===identity.userId})),
+    comments:comments.slice(-commentPage).map(row=>({id:row.id,body:row.body,createdAt:row.created_at,author:row.name||'ACS member',
+      mine:row.user_id===identity.userId,canDelete:manager||row.user_id===identity.userId})),commentCount:total,earlier:Math.max(0,total-commentPage)};
+}
+async function socialRoute(request,env,ctx,identity,access,item,action){
+  const db=env.DB,manager=rank[access.role]>=rank.manager,method=request.method;
+  const path='#albums/'+access.album.id+'/'+item.id,label=item.mime.startsWith('video/')?'video':'photo';
+  if(action==='social'&&method==='GET')return json(await socialState(db,identity,item,manager));
+  if(action==='reaction'&&method==='PUT'){
+    const body=await payload(request),reaction=body.reaction??null;
+    if(reaction!==null&&!albumReactions.includes(reaction))throw new RequestError('Choose a reaction.');
+    await communityLimit(request,db,identity.userId,'album-react',120,400);
+    const now=Date.now();
+    if(reaction===null)await db.prepare('DELETE FROM shared_album_reactions WHERE item_id=? AND user_id=?').bind(item.id,identity.userId).run();
+    else{
+      try{
+        await db.prepare(`INSERT INTO shared_album_reactions(item_id,user_id,reaction,created_at) VALUES(?,?,?,?)
+          ON CONFLICT(item_id,user_id) DO UPDATE SET reaction=excluded.reaction`).bind(item.id,identity.userId,reaction,now).run();
+      }catch(error){if(/FOREIGN KEY/i.test(error.message))throw new RequestError('Photo not found.',404);throw error;}
+      // The person who added it hears about the first reaction from each person, once a day at most.
+      if(item.uploader_id!==identity.userId){
+        const claim=await db.prepare('INSERT OR IGNORE INTO notification_claims VALUES (?,?,?,?) RETURNING id')
+          .bind('album-react:'+item.id+':'+identity.userId+':'+Math.floor(now/day),now,identity.userId,crypto.randomUUID()).first();
+        if(claim)await notify(env,ctx,[item.uploader_id],{title:await actorName(db,identity.userId)+' reacted to your '+label,
+          body:'In “'+access.album.title+'”.',path,key:claim.id});
+      }
+    }
+    return json(await socialState(db,identity,item,manager));
+  }
+  if(action==='comments'&&method==='POST'){
+    const body=await payload(request,8000);
+    const text=String(body.body??'').replace(/\r\n?/g,'\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').trim();
+    if(!text)throw new RequestError('Write a comment first.');
+    if(text.length>maxComment)throw new RequestError('Comments can be up to '+maxComment+' characters.');
+    await communityLimit(request,db,identity.userId,'album-comment',60,200);
+    const id=crypto.randomUUID(),now=Date.now();
+    try{
+      await db.prepare('INSERT INTO shared_album_comments(id,item_id,user_id,body,created_at) VALUES(?,?,?,?,?)').bind(id,item.id,identity.userId,text,now).run();
+    }catch(error){if(/FOREIGN KEY/i.test(error.message))throw new RequestError('Photo not found.',404);throw error;}
+    // The person who added it and everyone who commented before are told, except the writer.
+    const {results}=await db.prepare(`SELECT ? AS user_id UNION SELECT DISTINCT user_id FROM shared_album_comments WHERE item_id=?`)
+      .bind(item.uploader_id,item.id).all();
+    const others=results.map(row=>row.user_id).filter(user=>user!==identity.userId);
+    if(others.length){
+      // People who can no longer open the album are not told.
+      const {results:allowed}=await db.prepare(`SELECT a.user_id FROM accounts a LEFT JOIN shared_album_members m ON m.album_id=? AND m.user_id=a.user_id
+        LEFT JOIN community_memberships c ON c.user_id=a.user_id
+        WHERE a.user_id IN (SELECT value FROM json_each(?)) AND (m.user_id IS NOT NULL OR a.user_id=? OR (?='community' AND c.approved_at IS NOT NULL)
+          OR EXISTS(SELECT 1 FROM media_admins x WHERE x.user_id=a.user_id))`)
+        .bind(access.album.id,JSON.stringify(others),access.album.owner_id??'',access.album.audience).all();
+      const actor=await actorName(db,identity.userId),excerpt=text.length>120?text.slice(0,119)+'…':text;
+      await notify(env,ctx,allowed.map(row=>row.user_id),{title:actor+' commented on '+(item.uploader_id===identity.userId?'their':'a')+' '+label,
+        body:excerpt,path,key:'comment:'+id});
+    }
+    return json(await socialState(db,identity,item,manager),201);
+  }
+  if(action==='comments'&&method==='DELETE'){
+    const commentId=new URL(request.url).searchParams.get('comment')??'';
+    if(!uuid.test(commentId))throw new RequestError('Comment not found.',404);
+    const comment=await db.prepare('SELECT user_id FROM shared_album_comments WHERE id=? AND item_id=?').bind(commentId,item.id).first();
+    if(!comment)throw new RequestError('Comment not found.',404);
+    if(comment.user_id!==identity.userId&&!manager)throw new RequestError('Only the person who wrote this comment or an album manager can delete it.',403);
+    await db.prepare('DELETE FROM shared_album_comments WHERE id=?').bind(commentId).run();
+    return json(await socialState(db,identity,item,manager));
+  }
+  throw new RequestError('Invalid method.',405);
+}
+
 async function itemRoute(request,env,ctx,identity,access,itemId,action){
   const {DB:db,MEDIA_BUCKET:bucket}=env;
   if(!uuid.test(itemId??''))throw new RequestError('Photo not found.',404);
   const item=await db.prepare('SELECT * FROM shared_album_items WHERE id=? AND album_id=?').bind(itemId,access.album.id).first();
   if(!item)throw new RequestError('Photo not found.',404);
   const mine=item.uploader_id===identity.userId,manager=rank[access.role]>=rank.manager;
+  if(['social','reaction','comments'].includes(action))return socialRoute(request,env,ctx,identity,access,item,action);
   if(['GET','HEAD'].includes(request.method)&&!action){
     const params=new URL(request.url).searchParams;
     if(params.get('info')==='1'){
@@ -456,7 +543,7 @@ async function removeMany(request,env,ctx,identity,access){
   return json({removed:result[1].meta.changes});
 }
 
-// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb|/display]]|/uploads[/<upload>[/complete]]]]
+// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb|/display|/social|/reaction|/comments]]|/uploads[/<upload>[/complete]]]]
 export async function sharedAlbums(request,env,ctx,identity){
   const [, , ,id,section,sub,action]=new URL(request.url).pathname.split('/');
   const db=env.DB,method=request.method;

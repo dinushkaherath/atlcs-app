@@ -44,9 +44,22 @@ export async function displayCopy(source,width,height){
 export const wantsDisplay=mime=>mime==='image/jpeg'||mime==='image/webp';
 
 const mutedKey='album-video-muted';
+// Reactions, in the order they are offered. The server keeps the same names.
+export const reactions=[['heart','❤️','Love'],['laugh','😂','Haha'],['wow','😮','Wow'],['pray','🙏','Amen'],['like','👍','Like'],['fire','🔥','Fire']];
+const emoji=Object.fromEntries(reactions.map(([key,mark])=>[key,mark]));
+const discardText='Discard your unsaved caption or comment?';
+const ago=new Intl.RelativeTimeFormat(undefined,{numeric:'auto'});
+function since(time){
+  const minutes=Math.round((Date.now()-time)/60000);
+  if(minutes<1)return 'just now';
+  if(minutes<60)return ago.format(-minutes,'minute');
+  if(minutes<1440)return ago.format(-Math.round(minutes/60),'hour');
+  if(minutes<10080)return ago.format(-Math.round(minutes/1440),'day');
+  return when.format(time);
+}
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute}){
+export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute,onSocial}){
   const library=photoLibrary();
   const dialog=document.createElement('dialog');
   dialog.className='album-viewer';
@@ -55,6 +68,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       ${iconButton('x','Close',{attributes:'data-close'})}
       <div class="album-viewer-heading"><strong data-title></strong><span data-position aria-live="polite"></span></div>
       <a class="icon-button" data-download aria-label="${library?'Save to Photos':'Download original'}" title="${library?'Save to Photos':'Download original'}">${icon('download')}</a>
+      <button type="button" class="icon-button album-react-button" data-react aria-label="Love" title="Love (L)" aria-pressed="false">${icon('heart')}<span data-react-count></span></button>
+      <button type="button" class="icon-button album-react-button" data-comments-jump aria-label="Comments" title="Comments (C)">${icon('message')}<span data-comment-badge></span></button>
       ${iconButton('share','Share link',{attributes:'data-share'})}
       <button type="button" class="icon-button" data-fullscreen aria-label="Full screen" title="Full screen (F)" aria-pressed="false">${icon('fullscreen')}</button>
       <button type="button" class="icon-button" data-info aria-label="Details" title="Details (I)" aria-pressed="true">${icon('info')}</button>
@@ -130,6 +145,18 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       </section>
       <section class="album-viewer-who"><span class="library-share-avatar" aria-hidden="true">${initial(entry.uploader)}</span>
         <span><strong>${esc(entry.uploader)}${entry.mine?' (you)':''}</strong><small>Added ${esc(when.format(entry.createdAt))}</small></span></section>
+      <section class="album-social" data-social aria-label="Reactions and comments">
+        <div class="album-reactions" role="group" aria-label="React">${reactions.map(([key,mark,name])=>
+          `<button type="button" class="album-reaction" data-reaction="${key}" aria-pressed="false" aria-label="${name}" title="${name}"><span aria-hidden="true">${mark}</span><small data-count></small></button>`).join('')}</div>
+        <p class="album-reacted muted" data-reacted hidden></p>
+        <h3 class="album-comments-title" id="album-comments-title" tabindex="-1">Comments <span data-comment-total></span></h3>
+        <p class="muted album-comments-earlier" data-earlier hidden></p>
+        <ol class="album-comments" data-comments aria-labelledby="album-comments-title"><li class="muted">Loading comments…</li></ol>
+        <form class="album-comment-form" data-comment>
+          <label class="field"><span class="sr-only">Add a comment</span><textarea name="body" rows="1" maxlength="1000" placeholder="Add a comment" enterkeyhint="send"></textarea></label>
+          <button type="submit" class="icon-button primary" aria-label="Post comment" title="Post comment (Ctrl+Enter)" disabled>${icon('next')}</button>
+        </form>
+      </section>
       <dl class="album-viewer-details">${details(entry).map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
       <section class="album-viewer-actions">
         ${library?`<button type="button" class="button primary album-save-photos" data-save-photos>${icon('download')}<span>Save to Photos</span></button><progress max="1" value="0" hidden data-save-progress></progress>`:''}
@@ -139,11 +166,13 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       </section>
       <p class="muted album-viewer-album">In “${esc(album.title)}”</p>`;
     const form=panel.querySelector('[data-caption]');
-    guard=null;
+    let captionGuard=null;
+    const commentGuard=bindComments(entry);
+    guard={dirty:()=>Boolean(captionGuard?.dirty()||commentGuard.dirty()),discard:async()=>!guard.dirty()||await confirmAction(discardText,{label:'Discard changes',danger:true})};
     if(form){
       const field=form.elements.caption,actions=form.querySelector('.album-viewer-caption-actions');
-      guard=protectInput(form);
-      field.oninput=()=>{actions.hidden=!guard.dirty();};
+      captionGuard=protectInput(form);
+      field.oninput=()=>{actions.hidden=!captionGuard.dirty();};
       form.querySelector('[data-caption-cancel]').onclick=()=>{field.value=entry.caption;actions.hidden=true;};
       form.onsubmit=async event=>{
         event.preventDefault();
@@ -152,7 +181,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
         save.disabled=true;
         try{
           const {caption}=await api('albums/'+album.id+'/items/'+entry.id,jsonRequest('PUT',{caption:field.value}));
-          entry.caption=caption;field.value=caption;guard.saved();actions.hidden=true;onCaption?.(entry);notice('Caption saved.');
+          entry.caption=caption;field.value=caption;captionGuard.saved();actions.hidden=true;onCaption?.(entry);notice('Caption saved.');
         }catch(error){notice(error.message);}
         finally{save.disabled=false;}
       };
@@ -171,6 +200,114 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     });
   }
 
+  // Reactions and comments for the open item. The latest state per item is kept while the viewer is open,
+  // so moving back to an item shows it at once while it refreshes.
+  const social=new Map();
+  const socialURL=(entry,path)=>'albums/'+album.id+'/items/'+entry.id+'/'+path;
+  function syncBar(entry){
+    if(item()?.id!==entry.id)return;
+    const state=social.get(entry.id),mine=state?.mine??null,total=state?.total??entry.reactions??0,comments=state?.commentCount??entry.comments??0;
+    const react=find('[data-react]');
+    react.setAttribute('aria-pressed',String(mine==='heart'));
+    react.classList.toggle('is-reacted',Boolean(mine));
+    react.innerHTML=(mine&&mine!=='heart'?`<span class="album-react-emoji" aria-hidden="true">${emoji[mine]}</span>`:icon('heart'))+`<span data-react-count>${total||''}</span>`;
+    react.setAttribute('aria-label',mine?'Remove your reaction ('+total+')':'Love'+(total?' ('+total+')':''));
+    find('[data-comment-badge]').textContent=comments||'';
+    find('[data-comments-jump]').setAttribute('aria-label','Comments'+(comments?' ('+comments+')':''));
+  }
+  function drawSocial(entry){
+    const state=social.get(entry.id),section=panel.querySelector('[data-social]');
+    syncBar(entry);
+    if(!state||!section||item()?.id!==entry.id)return;
+    entry.reactions=state.total;entry.comments=state.commentCount;onSocial?.(entry);
+    for(const button of section.querySelectorAll('[data-reaction]')){
+      const key=button.dataset.reaction,count=state.counts[key]||0;
+      button.setAttribute('aria-pressed',String(state.mine===key));
+      button.querySelector('[data-count]').textContent=count||'';
+      button.setAttribute('aria-label',button.title+(count?' ('+count+')':''));
+    }
+    const reacted=section.querySelector('[data-reacted]');
+    reacted.hidden=!state.people.length;
+    const names=state.people.map(person=>person.mine?'You':person.name);
+    reacted.textContent=names.length?(names.length<=3?names.join(', '):names.slice(0,2).join(', ')+' and '+(state.total-2)+' others')+' reacted':'';
+    reacted.title=state.people.map(person=>(person.mine?'You':person.name)+' '+emoji[person.reaction]).join('\n');
+    section.querySelector('[data-comment-total]').textContent=state.commentCount?'· '+state.commentCount:'';
+    const earlier=section.querySelector('[data-earlier]');
+    earlier.hidden=!state.earlier;earlier.textContent=state.earlier?state.earlier+' earlier comments are not shown.':'';
+    const listElement=section.querySelector('[data-comments]');
+    listElement.innerHTML=state.comments.length?state.comments.map(comment=>`<li class="album-comment" data-comment-id="${esc(comment.id)}">
+        <span class="library-share-avatar" aria-hidden="true">${initial(comment.author)}</span>
+        <div><p class="album-comment-head"><strong>${esc(comment.mine?'You':comment.author)}</strong> <time datetime="${new Date(comment.createdAt).toISOString()}" title="${esc(when.format(comment.createdAt))}">${esc(since(comment.createdAt))}</time></p>
+          <p class="album-comment-body">${esc(comment.body)}</p></div>
+        ${comment.canDelete?iconButton('trash','Delete comment',{attributes:'data-delete-comment'}):''}</li>`).join(''):
+      '<li class="muted album-comments-empty">No comments yet.</li>';
+  }
+  async function loadSocial(entry){
+    try{
+      const state=await api(socialURL(entry,'social'));
+      social.set(entry.id,state);drawSocial(entry);
+    }catch(error){
+      const listElement=item()?.id===entry.id&&panel.querySelector('[data-comments]');
+      if(listElement&&!social.has(entry.id))listElement.innerHTML=`<li class="muted">${esc(error.message||'Comments could not load.')}</li>`;
+    }
+  }
+  let reacting=false;
+  async function react(entry,key){
+    if(reacting)return;
+    const state=social.get(entry.id),next=state?.mine===key?null:key;
+    reacting=true;
+    try{
+      const updated=await api(socialURL(entry,'reaction'),jsonRequest('PUT',{reaction:next}));
+      social.set(entry.id,updated);drawSocial(entry);
+    }catch(error){notice(error.message);}
+    finally{reacting=false;}
+  }
+  function bindComments(entry){
+    const section=panel.querySelector('[data-social]'),form=section.querySelector('[data-comment]'),field=form.elements.body,send=form.querySelector('[type=submit]');
+    const commentGuard=protectInput(form);
+    const fit=()=>{field.style.height='auto';field.style.height=Math.min(field.scrollHeight,160)+'px';};
+    field.addEventListener('input',()=>{send.disabled=!field.value.trim();fit();});
+    field.addEventListener('keydown',event=>{
+      if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();form.requestSubmit();}
+    });
+    let posting=false;
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();
+      const text=field.value.trim();
+      if(!text||posting)return;
+      posting=true;send.disabled=true;field.setAttribute('aria-busy','true');
+      try{
+        const state=await api(socialURL(entry,'comments'),jsonRequest('POST',{body:text}));
+        field.value='';fit();commentGuard.saved();
+        social.set(entry.id,state);drawSocial(entry);
+        section.querySelector('.album-comment:last-child')?.scrollIntoView({block:'nearest',behavior:reduced()?'auto':'smooth'});
+      }catch(error){notice(error.message);}
+      finally{posting=false;field.removeAttribute('aria-busy');send.disabled=!field.value.trim();}
+    });
+    section.addEventListener('click',async event=>{
+      const reaction=event.target.closest('[data-reaction]');
+      if(reaction){void react(entry,reaction.dataset.reaction);return;}
+      const remove=event.target.closest('[data-delete-comment]');
+      if(!remove)return;
+      const id=remove.closest('[data-comment-id]').dataset.commentId;
+      if(!await confirmAction('Delete this comment? It is removed for everyone.',{label:'Delete',danger:true}))return;
+      try{
+        const state=await api(socialURL(entry,'comments')+'?comment='+encodeURIComponent(id),{method:'DELETE'});
+        social.set(entry.id,state);drawSocial(entry);notice('Comment deleted.');
+      }catch(error){notice(error.message);}
+    });
+    if(social.has(entry.id))drawSocial(entry);else syncBar(entry);
+    void loadSocial(entry);
+    return commentGuard;
+  }
+  // On computers the comment box takes the focus; on phones the comments scroll into view without opening the keyboard.
+  function jumpToComments(){
+    dialog.classList.remove('album-viewer-immersive');
+    if(wide()&&!showInfo){showInfo=true;put(infoKey,true);syncInfo();}
+    const title=panel.querySelector('.album-comments-title'),field=panel.querySelector('[data-comment] textarea');
+    if(hover())field?.focus();
+    else title?.scrollIntoView({behavior:reduced()?'auto':'smooth',block:'start'});
+  }
   // Draws the item and resolves once something of it is on screen, so a peek laid over it can go.
   function drawMedia(entry){
     for(const video of media.querySelectorAll('video')){video.pause();video.removeAttribute('src');video.load();}
@@ -425,7 +562,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     const next=current+step,entry=list()[next];
     if(!entry){drag(0,true);return;}
     if(Math.abs(step)!==1||reduced()){direction=step;await show(next);return;}
-    if(guard?.dirty()&&!await guard.discard('Discard your caption changes?')){drag(0,true);return;}
+    if(guard?.dirty()&&!await guard.discard()){drag(0,true);return;}
     guard=null;
     sliding=true;
     const width=stage.clientWidth+gap;
@@ -528,7 +665,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     find('[data-info]').setAttribute('aria-pressed',String(showInfo));
   }
   async function show(next){
-    if(guard&&!await guard.discard('Discard your caption changes?')){direction=0;drag(0,true);return null;}
+    if(guard&&!await guard.discard()){direction=0;drag(0,true);return null;}
     const entries=list();
     if(!entries[next]){direction=0;return null;}
     current=next;
@@ -551,7 +688,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   }
   async function close(){
     if(closing)return;
-    if(guard&&!await guard.discard('Discard your caption changes?')){dismissDrag(0,true);return;}
+    if(guard&&!await guard.discard()){dismissDrag(0,true);return;}
     closing=true;
     if(document.fullscreenElement===dialog)await document.exitFullscreen().catch(()=>{});
     dialog.close();
@@ -581,6 +718,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   find('[data-zoom-out]').onclick=()=>zoom?.zoomOut();
   find('[data-zoom-reset]').onclick=()=>zoom?.reset();
   find('[data-fullscreen]').onclick=()=>{void toggleFullscreen();};
+  find('[data-react]').onclick=()=>{const entry=item();if(entry)void react(entry,'heart');};
+  find('[data-comments-jump]').onclick=()=>jumpToComments();
   find('[data-share]').onclick=event=>openShareLink('#albums/'+album.id+'/'+item().id,item().caption||album.title,event.currentTarget);
   find('[data-info]').onclick=()=>{
     if(!wide()){revealInfo();return;}
@@ -610,6 +749,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     else if(event.key==='-'&&zoom){event.preventDefault();zoom.zoomOut();}
     else if(event.key==='0'&&zoom){event.preventDefault();zoom.reset();}
     else if(event.key==='i'||event.key==='I'){event.preventDefault();find('[data-info]').click();}
+    else if((event.key==='l'||event.key==='L')&&!player){event.preventDefault();find('[data-react]').click();}
+    else if(event.key==='c'||event.key==='C'){event.preventDefault();jumpToComments();}
     else if(event.key==='f'||event.key==='F'){event.preventDefault();void toggleFullscreen();}
   });
   dialog.addEventListener('close',()=>{
