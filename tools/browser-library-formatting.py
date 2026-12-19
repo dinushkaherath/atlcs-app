@@ -1,4 +1,5 @@
-"""Document fonts, pages and the text editor in the Team Library. Arguments: engine (chromium or webkit), screenshot folder."""
+"""Document fonts, pages and the text editor in the Team Library. Arguments: engine (chromium or webkit), screenshot folder.
+Run npm ci in tools/library-editors first. It starts its own preview (ATLCS_FIXTURE_PORT picks the port)."""
 import os,re,subprocess,sys,tempfile
 from pathlib import Path
 from playwright.sync_api import expect,sync_playwright
@@ -11,9 +12,12 @@ sys.argv=argv
 
 def round_trip():
     "Random formatted documents must read back exactly as they were written."
+    # round-trip.mjs bundles the editor sources with esbuild, which needs the editors' own packages.
+    assert (ROOT/'tools/library-editors/node_modules/@tiptap/core').exists(),'Run npm ci in tools/library-editors first'
     server=subprocess.Popen(['node','round-trip.mjs'],cwd=ROOT/'tools/library-editors',stdout=subprocess.PIPE,text=True)
     try:
         port=server.stdout.readline().strip()
+        assert port,'round-trip.mjs did not start (see its build errors above)'
         with sync_playwright() as pw:
             b=getattr(pw,engine).launch();g=b.new_page();g.goto('http://127.0.0.1:'+port)
             result=g.evaluate("()=>import('/t.js').then(m=>m.run(2000))");assert result['failed']==0,result['failures'][:2];b.close()

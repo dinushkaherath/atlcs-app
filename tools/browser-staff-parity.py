@@ -1,10 +1,16 @@
-"""Compare the standalone staff prototype with an isolated ACS preview."""
+"""Compare the standalone staff prototype with an isolated ACS preview.
+
+Needs ATLCS_TEST_URL and ATLCS_PREVIEW_DB (a running preview), ATLCS_STAFF_PROTOTYPE_URL (for example
+python3 -m http.server --directory docs/staff-portal, then …/timesheet-prototype.html) and
+ATLCS_STAFF_SCREENSHOTS. Use a fresh preview database: each run registers six accounts, and
+registration allows 50 attempts per ten minutes from one client."""
 import csv
 import io
 import json
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -21,6 +27,7 @@ assert all(urlsplit(url).hostname in ('localhost', '127.0.0.1') for url in (ACS,
 assert DB.is_file()
 PASSWORD = 'StaffFixturePassword123!'
 POINTER_ONLY = os.environ.get('ATLCS_STAFF_POINTER_ONLY') == '1'
+PPM = "()=>getComputedStyle(document.querySelector('.staff-calendar,[style*=--ppm]')||document.body).getPropertyValue('--ppm')"
 LOCAL = """window.claude={use:async()=>null};
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async data=>window.fixtureCsv=data}});"""
 BROWSER = """localStorage.setItem('atlcs:browser-setup-opt-out','1');
@@ -49,6 +56,14 @@ def context(browser, width, state=None):
     return result
 
 
+def until(page, predicate, timeout=9):
+    """Poll a function in the page. The app's CSP refuses wait_for_function string expressions."""
+    end = time.monotonic() + timeout
+    while not page.evaluate(predicate):
+        assert time.monotonic() < end, predicate
+        page.wait_for_timeout(50)
+
+
 def route(page, hash_, marker):
     page.goto(ACS + '/#team/' + hash_)
     expect(page.locator(marker).first).to_be_attached()
@@ -58,6 +73,15 @@ def route(page, hash_, marker):
 def verify_footer(page, staff_access):
     page.goto(ACS + '/#home')
     nav = page.get_by_role('navigation', name='Main navigation')
+    if not staff_access:
+        # Signed-out visitors get the sign-in entry screen, without the tabs or any Team link.
+        expect(page.locator('.account-entry')).to_be_visible()
+        expect(nav).to_be_hidden()
+        expect(page.locator('a[href^="#team"]:visible, [data-tab=staff]:visible')).to_have_count(0)
+        page.goto(ACS + '/#team/sheet')
+        expect(page.locator('.account-entry')).to_be_visible()
+        expect(page.locator('.staff-grid, .staff-header')).to_have_count(0)
+        return
     labels = ['Home', 'Hear', 'Read', 'Sing', 'More'] + (['Team'] if staff_access else [])
     expect(nav.get_by_role('link')).to_have_text(labels)
     bounds = nav.get_by_role('link').evaluate_all("""items => items.map(item => {
@@ -77,13 +101,13 @@ def verify_footer(page, staff_access):
         expect(toggle.locator('svg')).to_be_visible()
         menu = nav.get_by_role('group', name='Team portal')
         expect(toggle).to_have_attribute('aria-expanded', 'true')
-        menu.get_by_role('link', name='Timesheet').click()
+        menu.get_by_role('link', name='Sheet').click()
         expect(page).to_have_url(ACS + '/#team/sheet')
         expect(page.locator('.staff-header').get_by_role('heading', name='Timesheet', exact=True)).to_be_visible()
         expect(page.locator('main .staff-tabs')).to_have_count(0)
-        expect(menu.get_by_role('link', name='Timesheet')).to_have_attribute('aria-current', 'page')
+        expect(menu.get_by_role('link', name='Sheet')).to_have_attribute('aria-current', 'page')
         links = menu.get_by_role('link')
-        expect(links).to_have_text(['Today', 'Students', 'Events', 'Timesheet'])
+        expect(links).to_have_text(['Today', 'Lists', 'Coord', 'Sheet'])
         offsets = links.evaluate_all("""links => {
           const bounds = links[0].closest('.staff-footer-menu').getBoundingClientRect();
           const width = bounds.width / links.length;
@@ -125,27 +149,35 @@ def verify_tab_loading(page):
     page.goto(ACS + '/#team/today')
     expect(page.locator('.staff-today-layout')).to_be_visible()
     menu = page.get_by_role('group', name='Team portal')
+    # Students and Events sit in the Lists section's own tab bar.
+    lists = page.get_by_role('navigation', name='Lists')
+    menu.get_by_role('link', name='Lists').click()
+    expect(page).to_have_url(ACS + '/#team/lists')
     page.evaluate("window.holdTeamPath='/api/staff/students'")
-    menu.get_by_role('link', name='Students').click()
-    expect(page.get_by_role('heading', name='Students', exact=True)).to_be_visible()
-    expect(menu.get_by_role('link', name='Students')).to_have_attribute('aria-current', 'page')
-    page.wait_for_function('typeof window.finishTeamRead==="function"')
+    lists.get_by_role('link', name='Students').click()
+    # The section draws at once while its students are still loading.
+    expect(page.locator('main').get_by_role('heading', name='Lists', exact=True)).to_be_visible()
+    expect(page.get_by_text('Loading lists…')).to_be_visible()
+    expect(lists.get_by_role('link', name='Students')).to_have_attribute('aria-current', 'page')
+    until(page, '()=>typeof window.finishTeamRead==="function"')
     page.evaluate("window.holdTeamPath=null;window.finishTeamRead()")
+    expect(page.get_by_role('heading', name='Student directory', exact=True)).to_be_visible()
     query = page.locator('[data-filter=q]')
     with page.expect_response(lambda r: '/api/staff/students?' in r.url and 'q=fixture' in r.url):
         query.fill('fixture')
     expect(page.locator('[data-student-results]')).to_contain_text('No students')
-    menu.get_by_role('link', name='Timesheet').click()
+    menu.get_by_role('link', name='Sheet').click()
     week = page.locator('[data-act=pick-week]').first
     week.select_option('2')
     scroll = page.locator('#page-scroll')
     offset = scroll.evaluate('(el)=>el.scrollTop=500')
-    menu.get_by_role('link', name='Events').click()
+    menu.get_by_role('link', name='Lists').click()
+    lists.get_by_role('link', name='Events').click()
     expect(page.get_by_role('heading', name='Team events')).to_be_visible()
     page.evaluate(r"""window.holdTeamPath=teamRequests.find(url=>/^\/api\/staff\/weeks\/[^/]+$/.test(url));
       window.finishTeamRead=null""")
-    menu.get_by_role('link', name='Timesheet').click()
-    page.wait_for_function('typeof window.finishTeamRead==="function"')
+    menu.get_by_role('link', name='Sheet').click()
+    until(page, '()=>typeof window.finishTeamRead==="function"')
     expect(week).to_have_value('2')
     assert abs(scroll.evaluate('(el)=>el.scrollTop') - offset) < 6
     notes = page.locator('[data-week-note] textarea')
@@ -156,7 +188,8 @@ def verify_tab_loading(page):
     expect(notes).to_have_value('Draft during refresh')
     notes.fill(original)
     page.evaluate("window.holdTeamPath='/api/staff/students'")
-    menu.get_by_role('link', name='Students').click()
+    menu.get_by_role('link', name='Lists').click()
+    lists.get_by_role('link', name='Students').click()
     expect(query).to_have_value('fixture')
     expect(page.locator('[data-student-results]')).to_contain_text('No students')
     requests = page.evaluate('teamRequests')
@@ -168,7 +201,8 @@ def verify_tab_loading(page):
     expect(page.locator('.staff-today-layout')).to_have_count(0)
     expect(page.get_by_role('button', name='Try again')).to_be_visible()
     page.route('**/api/staff/me', denied)
-    menu.get_by_role('link', name='Students').click()
+    menu.get_by_role('link', name='Lists').click()
+    lists.get_by_role('link', name='Students').click()
     expect(page.get_by_text('Team access is required to open this area.')).to_be_visible()
     expect(query).to_have_count(0)
     page.close()
@@ -193,9 +227,22 @@ def choose_week(page, selector, week):
     expect(page.locator(selector)).to_have_value(str(week))
 
 
+def steady(locator):
+    """Scroll a locator into view and wait until it stops moving."""
+    locator.scroll_into_view_if_needed()
+    last = None
+    for _ in range(40):
+        box = locator.bounding_box()
+        if box == last:
+            return
+        last = box
+        locator.page.wait_for_timeout(60)
+
+
 def set_day(page, selector, day, width):
     if width == 390:
-        page.locator(selector % day).click()
+        # Phones keep the hidden day headings in the grid next to the day tabs.
+        page.locator(selector % day + ':visible').click()
 
 
 def point(page, selector, minute, pixel_scale, *, origin=240, bring_into_view=True):
@@ -304,6 +351,9 @@ def prototype_add(page, minute, name, width, duration=0):
 
 
 def acs_add(page, minute, name, width, duration=0):
+    # A tap near the previous one (500 ms with a mouse, 330 ms and 35 px by touch) is a
+    # double-tap that zooms the grid, so let the last activity's taps expire first.
+    page.wait_for_timeout(550)
     x, y = point(page, '.staff-column[data-grid-column="0"]', minute, 1.6)
     if width == 390 and not POINTER_ONLY:
         page.touchscreen.tap(x, y + 2)
@@ -335,13 +385,29 @@ def acs_add(page, minute, name, width, duration=0):
         assert abs(box['y'] + box['height']/2 - field['y'] - field['height']/2) < 1
         right = box['x'] + box['width']
     assert right <= width
+    # A just-created activity offers repeat options instead of attendance marks;
+    # name it, close it and reopen it to mark attendance.
+    expect(page.get_by_role('group', name='Attendance')).to_have_count(0)
+    title.fill(name)
+    page.get_by_role('button', name='Close editor', exact=True).click()
+    expect(page.locator('.staff-selection')).to_have_count(0)
+    created = page.locator(f'.staff-block[data-block="{block_id}"]')
+    expect(created).to_contain_text(name)
+    # Two taps on one spot within 500 ms zoom the grid, so let the creating tap expire.
+    page.wait_for_timeout(550)
+    if width == 390 and not POINTER_ONLY:
+        box = created.bounding_box()
+        page.touchscreen.tap(box['x'] + box['width'] / 2, box['y'] + min(box['height'] / 2, 6))
+    else:
+        created.click(position={'x': created.bounding_box()['width'] / 2, 'y': 4})
+    expect(page.get_by_role('group', name='Attendance')).to_be_visible()
+    expect(title).to_have_value(name)
     for status, mark in [('Absent', 'A'), ('Tardy', 'T')]:
         page.get_by_role('button', name=status, exact=True).click()
         if status == 'Tardy':
             page.get_by_role('button', name='Mark Tardy', exact=True).click()
         expect(selected.locator('.staff-mark')).to_have_text(mark)
         expect(selected).to_have_attribute('aria-label', re.compile(status))
-    title.fill(name)
     expect(selected.locator('.staff-mark')).to_have_text('T')
     page.get_by_role('button', name='Tardy', exact=True).click()
     page.get_by_role('button', name='Clear mark', exact=True).click()
@@ -381,10 +447,16 @@ def acs_add(page, minute, name, width, duration=0):
 def compare_seed(prototype, me):
     store = proto_store(prototype)
     cats = store['cats']
-    expected = sorted((c['code'], c['name'], c['group'], c['color'], c['min'], int(c['serving']), c['ord'])
-                      for c in cats.values())
-    actual = sorted((c['code'], c['name'], c['group_name'], c['color'], c['min_hours'], c['counts_serving'], c['position'])
-                    for c in me['categories'])
+    expected = [(c['code'], c['name'], c['group'], c['color'], c['min'], int(c['serving']))
+                for c in sorted(cats.values(), key=lambda c: c['ord'])]
+    ordered = sorted(me['categories'], key=lambda c: c['position'])
+    # ACS adds the student-linked Appointment category (migration 0147) right after Shepherding.
+    codes = [c['code'] for c in ordered]
+    assert codes.index('APT') == codes.index('SHP') + 1, codes
+    appointment = ordered[codes.index('APT')]
+    assert (appointment['name'], appointment['group_name'], appointment['counts_serving']) == ('Appointment', 'serving', 1)
+    actual = [(c['code'], c['name'], c['group_name'], c['color'], c['min_hours'], c['counts_serving'])
+              for c in ordered if c['code'] != 'APT']
     assert actual == expected, (actual, expected)
     ids = {c['id']: c['code'] for c in me['categories']}
     expected = sorted((b['title'], cats[b['cat']]['code'], d, b['start'], b['start'] + b['dur'] * 60)
@@ -411,8 +483,12 @@ def compare_week(prototype, acs, api, term, width, prefix):
     for pg, block, edit in [(prototype, pa, '[data-a=bedit]'), (acs, aa, '[data-act=quick-more]')]:
         block.click()
         if pg == acs:
+            # Clicking the selected activity again keeps it selected without a dialog. Wait out
+            # the 500 ms double-click window, which zooms the grid instead.
+            pg.wait_for_timeout(550)
             block.click()
             expect(pg.get_by_role('dialog')).to_have_count(0)
+            assert pg.evaluate(PPM) == '1.6px'
             expect(block).to_have_attribute('aria-pressed', 'true')
         pg.locator(edit).click()
         dialog = pg.locator('.staff-quick') if pg == acs else pg.get_by_role('dialog', name='Edit activity')
@@ -434,8 +510,18 @@ def compare_week(prototype, acs, api, term, width, prefix):
             expect(dialog.locator('#staff-inline-details')).to_have_attribute('inert', '')
             dialog.get_by_role('button', name='More details').click()
             expect(dialog.locator('[name=note]')).to_have_value('Meeting note')
-        dialog.get_by_role('button', name='Save activity' if pg == acs else 'Save', exact=True).click()
+        # ACS saves the inline details when the editor closes (the check button).
+        dialog.get_by_role('button', name='Close editor' if pg == acs else 'Save', exact=True).click()
         expect(dialog).to_be_hidden()
+        if pg == acs:
+            entry = block.get_attribute('data-block')
+            with sqlite3.connect(DB) as connection:
+                for _ in range(50):
+                    saved = connection.execute('SELECT person,note FROM staff_entries WHERE id=?', (entry,)).fetchone()
+                    if saved == ('Fixture person', 'Meeting note'):
+                        break
+                    pg.wait_for_timeout(100)
+            assert saved == ('Fixture person', 'Meeting note'), saved
     acs.evaluate("async () => (await import('/ui.js')).put('keyboard-shortcuts', true)")
     for pg, block, name in [(prototype, pa, 'prototype'), (acs, aa, 'acs')]:
         pg.wait_for_timeout(450)
@@ -456,6 +542,11 @@ def compare_week(prototype, acs, api, term, width, prefix):
         if pg == acs:
             pg.locator('.staff-menu summary').click()
         pg.locator(multi).click()
+        if pg == acs:
+            # Opening the menu scrolled the page to its top; bring the block back before clicking.
+            steady(block)
+            # A second click on the same spot within 500 ms is a double-click, which zooms the grid.
+            pg.wait_for_timeout(550)
         block.click()
         if pg == acs:
             expect(pg.locator(toolbar)).to_contain_text('Enter to edit')
@@ -493,6 +584,10 @@ def compare_week(prototype, acs, api, term, width, prefix):
             expect(pg.locator('.staff-selection')).to_have_count(0)
         if width == 390 and pg == prototype:
             pg.locator('#main').dispatch_event('click')
+        # The block redraws once the move saves; wait for its resize handle.
+        if pg == acs:
+            expect(pg.locator('[data-save-status]')).to_have_text('Saved')
+        expect(first.locator(resize)).to_be_attached()
         rect = first.locator(resize).bounding_box()
         x, y = rect['x'] + rect['width'] * .4, rect['y'] + rect['height'] - 2
         target = point(pg, selector, 705, 1.6, origin=origin, bring_into_view=False)[1]
@@ -509,8 +604,16 @@ def compare_week(prototype, acs, api, term, width, prefix):
     prototype.locator('[data-a=notes]').fill('Week fixture note')
     prototype.locator('[data-a=notes]').press('Tab')
     acs.locator('[data-week-note] textarea').fill('Autosave fixture')
-    expect(acs.locator('[data-note-status]')).to_have_text('Saved')
+    # Notes autosave after a typing pause; the status still reads Saved after the week redraws.
+    expect(acs.locator('[data-note-status]')).to_have_text('Unsaved')
+    for _ in range(60):
+        if api.get(f'/api/staff/weeks/{term}/1').json()['notes'] == 'Autosave fixture':
+            break
+        acs.wait_for_timeout(100)
     assert api.get(f'/api/staff/weeks/{term}/1').json()['notes'] == 'Autosave fixture'
+    expect(acs.locator('[data-note-status]')).to_have_text('Saved')
+    acs.wait_for_timeout(1500)
+    expect(acs.locator('[data-note-status]')).to_have_text('Saved')
     acs.locator('[data-week-note] textarea').fill('Week fixture note')
     acs.locator('[data-week-note] textarea').press('Tab')
     expect(acs.locator('[data-save-status]')).to_have_text('Saved')
@@ -527,12 +630,14 @@ def compare_week(prototype, acs, api, term, width, prefix):
     prototype.locator('[data-a=unsub]').click()
     prototype.locator('#yes').click()
     acs.locator('[data-act=unsubmit]').click()
-    acs.get_by_role('dialog').get_by_role('button', name='Unsubmit', exact=True).click()
+    expect(acs.locator('[data-act=unsubmit]')).to_have_text('Reopen week')
+    acs.get_by_role('dialog').get_by_role('button', name='Reopen week', exact=True).click()
     expect(acs.get_by_role('button', name='Review week')).to_be_visible()
     choose_week(prototype, '[data-a=wsel]', 2)
     choose_week(acs, '[data-act=pick-week]', 2)
     expect(prototype.locator('.od')).to_be_visible()
-    expect(acs.get_by_text('Week 1 is overdue')).to_be_visible()
+    # Staff onboarded by the standard setup have every past week filled, so several can be overdue.
+    expect(acs.get_by_text(re.compile(r'^(Week 1 is overdue|\d+ weeks are overdue)$'))).to_be_visible()
     prototype.locator('.od [data-a=gow]').click()
     acs.get_by_role('button', name='Go to week 1').click()
     set_day(prototype, '[data-a=vday][data-d="%s"]', 0, width)
@@ -581,13 +686,13 @@ def verify_week_view(page, width):
             expect(back).to_be_enabled()
         assert abs(time_offset() - before) < 3, (before, time_offset())
         if width == 390:
-            expect(page.locator('[data-act=day][data-day="3"]')).to_have_attribute('aria-pressed', 'true')
+            expect(page.locator('[data-act=day][data-day="3"]:visible')).to_have_attribute('aria-pressed', 'true')
         grid.evaluate("el => document.querySelector('#page-scroll').scrollTop += 200")
 
 
 def compare_summary(prototype, acs, prefix):
     prototype.goto(PROTOTYPE + '#summary')
-    route(acs, 'calendar/summary/1', '[data-fold=ring]')
+    route(acs, 'sheet/summary/1', '[data-fold=ring]')
     for pg, opens in [(prototype, ['Hours by week', 'Semester summary', 'People met']),
                       (acs, ['[data-fold=bars]>summary', '[data-fold=matrix]>summary', '[data-fold=people]>summary'])]:
         for name in opens:
@@ -628,16 +733,30 @@ def compare_summary(prototype, acs, prefix):
 
 def compare_templates(prototype, acs, api, term, width, prefix):
     prototype.goto(PROTOTYPE + '#template')
-    route(acs, 'calendar/template/1', '.staff-grid')
+    route(acs, 'sheet/template/1', '.staff-grid')
     set_day(prototype, '[data-a=vday][data-d="%s"]', 0, width)
     set_day(acs, '[data-act=day][data-day="%s"]', 0, width)
     point(prototype, '.col[data-day="0"]', 480, 1.6, origin=360)
     point(acs, '.staff-column[data-grid-column="0"]', 480, 1.6)
     pair('template', prefix, prototype, acs)
-    acs.locator('[data-act=import]').click()
-    dialog = acs.get_by_role('dialog', name='Import team template')
-    dialog.get_by_role('button', name='Import').click()
+    # A new staff member has no personal template yet: create an empty one, then import the team template into it.
+    # Without a personal template the page shows the team template read-only.
+    expect(acs.get_by_text('Viewing team template')).to_be_visible()
+    acs.locator('[data-act=template-mine]').click()
+    acs.locator('[data-act=new-template]').click()
+    dialog = acs.get_by_role('dialog', name='Create template')
+    dialog.locator('[name=name]').fill('Regular week')
+    expect(dialog.locator('[name=base]')).to_have_value('blank')
+    dialog.get_by_role('button', name='Create', exact=True).click()
     expect(dialog).to_be_hidden()
+    expect(acs.locator('.staff-block')).to_have_count(0)
+    acs.locator('.staff-template-management summary').click()
+    acs.locator('[data-act=import]').click()
+    dialog = acs.get_by_role('dialog', name='Import into personal template')
+    expect(dialog.locator('[name=destination] option:checked')).to_have_text('Regular week')
+    dialog.get_by_role('button', name='Import', exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect(acs.locator('.staff-block').filter(has_text='Morning revival').first).to_be_visible()
     for pg, block, selector in [
         (prototype, '.ev', '[data-a=bedit]'), (acs, '.staff-block', '[data-act=edit-selected]'),
     ]:
@@ -687,7 +806,7 @@ def compare_templates(prototype, acs, api, term, width, prefix):
 
 def compare_settings(prototype, acs, api, prefix):
     prototype.goto(PROTOTYPE + '#activities')
-    route(acs, 'calendar/settings/1', '[data-act=new-category]')
+    route(acs, 'sheet/settings/1', '[data-act=new-category]')
     pair('settings', prefix, prototype, acs)
     for pg, action in [(prototype, '[data-a=addcat]'), (acs, '[data-act=new-category]')]:
         pg.locator(action).click()
@@ -727,8 +846,14 @@ def compare_settings(prototype, acs, api, prefix):
 
 
 def verify_offline_notes(acs, api, term):
-    route(acs, 'calendar', '[data-week-note]')
+    # Offline, only the current and previous weeks stay editable. The Sheet reopens the
+    # last week viewed (week 1 here), so open the current week.
+    from datetime import date
+    info = api.get('/api/staff/me').json()['term']
+    current = min(info['weeks'], max(1, (date.today() - date.fromisoformat(info['start_date'])).days // 7 + 1))
+    route(acs, f'sheet/week/{current}', '[data-week-note]')
     week = acs.locator('[data-act=pick-week]').first.input_value()
+    assert week == str(current), (week, current)
     path = f'/api/staff/weeks/{term}/{week}'
     original = api.get(path).json()['notes']
     acs.context.set_offline(True)
@@ -752,8 +877,10 @@ def verify_editor_history(page, api, term, width):
     from datetime import date, timedelta
     week = term['weeks']
     day = date.fromisoformat(term['start_date']) + timedelta(weeks=week - 1)
+    # Staff may add their own categories only under Personal activities.
     category = api.put('/api/staff/categories', data=dict(scope='mine', code='HST', name='History appointment',
-        is_appointment=True, group_name='serving', revision=0, position=0, color='#5678a6', min_hours=0)).json()
+        is_appointment=True, group_name='personal', revision=0, position=0, color='#5678a6', min_hours=0)).json()
+    assert 'id' in category, category
     student = api.post('/api/staff/students', data=dict(name='History ' + uuid4().hex, revision=0)).json()
     entry = dict(id=str(uuid4()), date=day.isoformat(), start_minute=600, end_minute=655, category_id=category['id'],
                  status='planned', title='History appointment', studentIds=[student['id']], revision=0)
@@ -761,7 +888,7 @@ def verify_editor_history(page, api, term, width):
     revision = api.get(path).json()['revision']
     saved = api.post('/api/staff/entries/batch', data=dict(term_id=term['id'], week=week, revision=revision, changes=[entry]))
     assert saved.ok, saved.text()
-    route(page, f'calendar/week/{week}', '.staff-grid')
+    route(page, f'sheet/week/{week}', '.staff-grid')
     set_day(page, '[data-act=day][data-day="%s"]', 0, width)
     page.evaluate("async () => (await import('/ui.js')).put('keyboard-shortcuts', true)")
     block = page.locator(f'[data-block="{entry["id"]}"]').first
@@ -790,7 +917,7 @@ def verify_editor_history(page, api, term, width):
     expect(picked).to_have_count(1)
     dialog.get_by_role('button', name='Redo', exact=True).click()
     expect(picked).to_have_count(0)
-    dialog.locator('[type=submit]').click()
+    dialog.get_by_role('button', name='Save activity', exact=True).click()
     expect(dialog).to_have_count(0)
     for control, count in [(undo, 1), (redo, 0)]:
         control.click()
@@ -823,7 +950,7 @@ def verify_cross_day_drag(page, api, term, width):
     result = api.post('/api/staff/entries/batch', data=dict(term_id=term['id'], week=1,
                       revision=api.get(path).json()['revision'], changes=entries))
     assert result.ok, result.text()
-    route(page, 'calendar/week/1', '.staff-grid')
+    route(page, 'sheet/week/1', '.staff-grid')
     set_day(page, '[data-act=day][data-day="%s"]', 0, width)
     blocks = [page.locator(f'[data-block="{e["id"]}"]') for e in entries]
     for block in blocks:
@@ -847,8 +974,13 @@ def verify_cross_day_drag(page, api, term, width):
         actual = saved[entry['id']]
         assert actual['date'] == entry['date'] and actual['end_minute']-actual['start_minute']==20
     assert saved[entries[-1]['id']]['start_minute']-saved[entries[0]['id']]['start_minute']==45
+    # Undo is unavailable until the move finishes saving on this page too.
+    expect(page.locator('[data-save-status]')).to_have_text('Saved')
+    expect(page.locator('.staff-history [data-act=undo]')).to_be_enabled()
     page.locator('.staff-history [data-act=undo]').click()
     for block in blocks:
+        # The continuation in the next day's column goes away once the undo redraws.
+        expect(block).to_have_count(1)
         expect(block).to_have_attribute('data-column','0')
         expect(block).to_have_attribute('aria-pressed','true')
     page.locator('.staff-history [data-act=redo]').click()
@@ -881,7 +1013,7 @@ def compare_team(browser, coach_state, store, user, width, prefix):
     acs_context = context(browser, width, coach_state)
     acs_context.add_init_script(BROWSER)
     team = acs_context.new_page()
-    route(team, 'team', '[data-act=team-filter]')
+    route(team, 'sheet/submissions', '[data-act=team-filter]')
     pair('team', prefix, proto_team, team)
     proto_team.locator('[data-a=tfilter]').check()
     team.locator('[data-act=team-filter]').check()
@@ -897,7 +1029,11 @@ def compare_team(browser, coach_state, store, user, width, prefix):
     proto_team.locator('[data-a=open][data-id=staff][data-w="1"]').click()
     team.locator(f'[data-act=open-sheet][data-user="{user}"][data-week="1"]').last.click()
     expect(proto_team.get_by_text('’s timesheet · read-only', exact=False)).to_be_visible()
-    expect(team.get_by_text('Read-only', exact=False).first).to_be_visible()
+    # The coach sees the staff member's week without editing; an unsubmitted week offers
+    # Apply team template… where a submitted one reads Read-only.
+    banner = team.locator('.staff-banner').filter(has_text='Viewing')
+    expect(banner).to_contain_text('Fixture staff')
+    expect(banner.locator('[data-act=apply]')).to_have_text('Apply team template…')
     assert team.locator('[data-act=add]').count() == 0
     pair('read-only', prefix, proto_team, team)
     verify_week_view(team, width)
@@ -922,14 +1058,14 @@ with sync_playwright() as p:
             prototype = proto_context.new_page()
             prototype.goto(PROTOTYPE)
             if not admin.get('/api/staff/me').json()['term']:
-                route(acs, 'calendar', '.staff-header')
+                route(acs, 'sheet', '.staff-header')
                 expect(acs.get_by_text('Ask an ACS administrator', exact=False)).to_be_visible()
                 expect(acs.locator('[data-act=standard-setup]')).to_have_count(0)
                 admin_context = context(browser, width, admin.storage_state())
                 admin_context.add_init_script(BROWSER)
                 admin_page = admin_context.new_page()
-                route(admin_page, 'team', '[data-act=standard-setup]')
-                route(admin_page, 'calendar', '[data-act=standard-setup]')
+                route(admin_page, 'sheet/submissions', '[data-act=standard-setup]')
+                route(admin_page, 'sheet', '[data-act=standard-setup]')
                 admin_page.locator('[data-act=standard-setup]').click()
                 dialog = admin_page.get_by_role('dialog', name='Load standard setup')
                 for field, value in [('name', 'Fall 2026'), ('start', '2026-08-02'), ('weeks', '20')]:
@@ -948,7 +1084,16 @@ with sync_playwright() as p:
             verify_footer(acs, True)
             verify_tab_loading(staff_context.new_page())
             compare_seed(prototype, me)
-            route(acs, 'calendar', '.staff-grid')
+            # Staff present when the standard setup loads get the team template on every week;
+            # the prototype's weeks start empty, so clear the two weeks the comparison uses.
+            for number in (1, 2):
+                filled = staff.get(f"/api/staff/weeks/{me['term']['id']}/{number}").json()
+                if filled['entries']:
+                    cleared = staff.post('/api/staff/entries/batch', data=dict(term_id=me['term']['id'], week=number,
+                        revision=filled['revision'], changes=[dict(id=e['id'], revision=e['revision'], remove=True)
+                                                              for e in filled['entries']]))
+                    assert cleared.ok, cleared.text()
+            route(acs, 'sheet', '.staff-grid')
             print(prefix, 'week', flush=True)
             compare_week(prototype, acs, staff, me['term']['id'], width, prefix)
             print(prefix, 'summary', flush=True)

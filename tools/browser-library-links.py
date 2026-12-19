@@ -13,7 +13,7 @@ def f(page,base,ids,out):
         g.context.route('https://example.com/**',lambda r:r.fulfill(body='<title>Opened</title>opened',content_type='text/html'))
         g.goto(L+'/'+ids['Campus outreach']);row=lambda t:g.locator('.library-item').filter(has_text=t)
         status=g.locator('.library-main [role=status]').first;name='Guide %d'%width
-        g.get_by_role('button',name='New',exact=True).click();g.get_by_role('menuitem',name='Link').click()
+        g.get_by_role('button',name='New',exact=True).click();g.get_by_role('menuitem',name='Link Opens a website').click()
         form=g.locator('dialog[open]');form.get_by_label('Web address').fill('javascript:alert(1)');form.get_by_role('button',name='Create',exact=True).click()
         expect(form).to_contain_text('HTTP or HTTPS')
         form.get_by_label('Web address').fill('example.com/a%d'%width);form.get_by_label('Name (optional)').fill(name)

@@ -1,13 +1,26 @@
 """Exercise full-screen song fitting and state restoration on both browser engines."""
 import os
+import uuid
 from playwright.sync_api import sync_playwright
 
 base = os.environ.get('ATLCS_TEST_URL', 'http://127.0.0.1:49275')
+
+
+def signed_in(p, browser, **options):
+    """Songs need a signed-in account: register a throwaway one, enable its keyboard shortcuts."""
+    api = p.request.new_context(base_url=base)
+    assert api.post('/api/auth/register', data={'name': 'Song fixture', 'email': uuid.uuid4().hex + '@example.test', 'password': 'SomePassword123!'}).ok
+    storage = api.get('/api/profile').json()['storageId']
+    context = browser.new_context(storage_state=api.storage_state(), **options)
+    api.dispose()
+    context.add_init_script(f"localStorage.setItem('atlcs:account:{storage}:keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:welcome-guide-seen', '1')")
+    return context
+
 lyrics = '\n\n'.join(f'{i}\n[C]Amazing grace, how [G]sweet the sound,\nThat saved a soul like [C]me.\nI once was lost, but now am found,\nWas blind, but now I see.' for i in range(1, 7))
 with sync_playwright() as p:
     for engine in ('chromium', 'webkit'):
         browser = getattr(p, engine).launch()
-        context = browser.new_context(service_workers='block', viewport={'width': 390, 'height': 844}, is_mobile=True)
+        context = signed_in(p, browser, service_workers='block', viewport={'width': 390, 'height': 844}, is_mobile=True)
         context.route('**/api/songbase-library**', lambda r: r.fulfill(status=503))
         context.route('**/api/songs/123', lambda r: r.fulfill(json={'title': 'Full screen fixture', 'language': 'english', 'lyrics': '### Original\n'+lyrics+'\n\n### Alternate tune\n'+lyrics}))
         context.add_init_script("localStorage.setItem('atlcs:guest:keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:browser-setup-opt-out', '1'); Element.prototype.requestFullscreen = () => Promise.reject(new Error('Mobile fallback'))")
@@ -212,7 +225,7 @@ with sync_playwright() as p:
         page.wait_for_function("() => document.querySelector('.song-fullscreen .song-stanza-chorus:not([hidden]) .song-presentation-chorus-label')?.textContent === 'C2'")
         dialog.get_by_role('button', name='Exit full screen').click()
         # Desktop presentation uses the actual browser Fullscreen API.
-        desktop = browser.new_context(service_workers='block', viewport={'width': 1200, 'height': 800})
+        desktop = signed_in(p, browser, service_workers='block', viewport={'width': 1200, 'height': 800})
         desktop.add_init_script("localStorage.setItem('atlcs:guest:keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:browser-setup-opt-out', '1')")
         desktop.route('**/api/songbase-library**', lambda r: r.fulfill(status=503))
         desktop.route('**/api/songs/124', lambda r: r.fulfill(json={'title': 'Presentation fixture', 'language': 'english', 'lyrics': '#Capo 2\n\n1\n[C]First stanza\n\n  [G]Sing together\n\n2\nSecond stanza'}))

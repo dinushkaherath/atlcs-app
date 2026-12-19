@@ -1,7 +1,11 @@
-"""Optional browser smoke test. Install: python3 -m pip install playwright; python3 -m playwright install chromium. Start npm run preview separately."""
+"""Optional browser smoke test. Install: python3 -m pip install playwright; python3 -m playwright install chromium. Start npm run preview separately.
+
+Signed-out visitors only see the sign-in screen, so the app is browsed with a
+freshly registered (signed-in, not yet community-approved) preview account."""
 from datetime import datetime, timezone
 import os
-from playwright.sync_api import sync_playwright
+import uuid
+from playwright.sync_api import expect, sync_playwright
 base=os.environ.get('ATLCS_TEST_URL','http://127.0.0.1:4178').rstrip('/')
 routes=['home','bible','songs','media','more','groups','events','notifications','profile','history','downloads','new-glimmer','messages','direct-message','glimmers']
 primary=['Home','Hear','Read','Sing','More']
@@ -9,11 +13,22 @@ primary_hashes=['#home','#media','#bible','#songs','#more']
 with sync_playwright() as p:
     engine=os.environ.get('ATLCS_BROWSER','chromium')
     browser=getattr(p,engine).launch()
+    # The signed-out entry screen has no app navigation and no setup dialog.
+    entry=browser.new_page()
+    entry.goto(base+'/#home',wait_until='domcontentloaded')
+    entry.get_by_role('heading',name='Atlanta Christian Students').wait_for()
+    assert entry.get_by_role('navigation',name='Main navigation').is_hidden()
+    assert entry.get_by_role('dialog',name='Set up ACS on this device').count()==0 or entry.get_by_role('dialog',name='Set up ACS on this device').is_hidden()
+    entry.close()
+    api=p.request.new_context(base_url=base)
+    registered=api.post('/api/auth/register',data={'name':'Smoke Fixture','email':uuid.uuid4().hex+'@example.test','password':'SmokeFixture123!'})
+    assert registered.ok, registered.text()
+    signed_in=api.storage_state()
     for width,height in [(320,740),(375,812),(390,844),(414,896),(430,932),(768,1024),(1440,900)]:
         context=browser.new_context(
             viewport={'width':width,'height':height},is_mobile=width<768,has_touch=width<768,
             color_scheme='dark' if width in (375,414,768,1440) else 'light',
-            locale='en-US',timezone_id='America/New_York',
+            locale='en-US',timezone_id='America/New_York',storage_state=signed_in,
         )
         # The separate offline acceptance run exercises successful Songbase synchronization.
         context.route('**/api/songbase-library**',lambda route: route.fulfill(status=503,content_type='application/json',body='{"error":"Offline fixture"}'))
@@ -30,11 +45,12 @@ with sync_playwright() as p:
         opt_out.check()
         setup.get_by_role('button',name='Got it').click()
         setup.wait_for(state='hidden')
-        clock=page.locator('.daily time')
-        assert 'Tuesday, December 1, 2026' in clock.text_content() and '11:59 PM' in clock.text_content()
+        # The Home photo shows a compact weekday/date and local time.
+        clock=page.locator('time.home-welcome-clock')
+        assert 'Tue, Dec 1' in clock.text_content() and '11:59 PM' in clock.text_content(), clock.text_content()
         assert page.get_by_role('heading',name='Good evening.').is_visible()
         page.clock.fast_forward(60_000)
-        assert 'Wednesday, December 2, 2026' in clock.text_content() and '12:00 AM' in clock.text_content()
+        assert 'Wed, Dec 2' in clock.text_content() and '12:00 AM' in clock.text_content(), clock.text_content()
         assert page.get_by_role('heading',name='Good morning.').is_visible()
         nav=page.get_by_role('navigation',name='Main navigation')
         assert nav.count()==1 and nav.is_visible()
@@ -57,10 +73,15 @@ with sync_playwright() as p:
                 page.locator(f'body[data-page="{route}"]').wait_for()
             page.locator('#view > div:not([hidden])').first.wait_for(state='visible')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'),f'Horizontal overflow: {width}px #{route}'
-            assert page.locator('a[href]:not([href^="#"]):not([data-more-links] a)').count()==0, f'Outbound link: #{route}'
+            # Same-origin pages (Privacy Policy, Terms of Service) are not outbound.
+            outbound=page.evaluate('()=>[...document.querySelectorAll(\'a[href]:not([href^="#"]):not([data-more-links] a)\')].map(a=>a.href).filter(href=>new URL(href).origin!==location.origin)')
+            assert not outbound, f'Outbound link: #{route} {outbound}'
             if route=='more':
-                assert page.locator('#view a.list-row').first.inner_text()=='Find Small Groups'
-                assert page.locator('#view a.list-row').first.get_attribute('href')=='#groups'
+                # Signed-in accounts see My Library first; the managed list starts with Find Small Groups.
+                expect(page.locator('#view a.list-row').first).to_have_attribute('href','#library')
+                managed=page.locator('#view a.list-row:not([href="#library"])').first
+                expect(managed).to_have_text('Find Small Groups')
+                expect(managed).to_have_attribute('href','#groups')
             if route=='profile':
                 assert page.get_by_role('heading',name='Giving',exact=True).count()==0
             if route in ('history','groups','profile'):
@@ -195,9 +216,10 @@ with sync_playwright() as p:
         page.locator('#search-dialog').wait_for(state='hidden')
         page.get_by_role('button',name='Search the app').click()
         page.get_by_role('button',name='Close search').click()
-        assert not page.locator('#search-dialog').is_visible()
+        # The dialog may still be animating closed when the click returns.
+        expect(page.locator('#search-dialog')).to_be_hidden()
         assert not errors, errors
         context.close();print(f'PASS {engine} {width}x{height}',flush=True)
     if not (os.environ.get('ATLCS_TEST_APPROVED_SESSION') or os.environ.get('ATLCS_TEST_VERIFIED_SESSION')):
-        print('Set ATLCS_TEST_APPROVED_SESSION to a local approved test account session to cover authenticated views.')
+        print('Set ATLCS_TEST_APPROVED_SESSION to a local approved test account session to cover community-approved views.')
     browser.close()

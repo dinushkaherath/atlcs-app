@@ -24,8 +24,9 @@ spec.loader.exec_module(hub)
 def geometry(page):
     return page.evaluate("""() => {
         const rect = selector => {
-            const element=document.querySelector(selector);
-            if(!element?.getClientRects().length)return null;
+            // Messages keeps earlier conversation panes mounted but hidden.
+            const element=[...document.querySelectorAll(selector)].find(node=>node.getClientRects().length);
+            if(!element)return null;
             const {top,bottom,left,right,width,height}=element.getBoundingClientRect();
             return {top,bottom,left,right,width,height};
         };
@@ -82,6 +83,8 @@ def exercise(browser, base, fixtures):
                                       has_touch=width<1000,service_workers='block')
         context.add_init_script("localStorage.setItem('atlcs:browser-setup-opt-out','1');localStorage.setItem('atlcs:welcome-guide-seen','1')")
         context.add_init_script(hub.YT_STUB)
+        # Earlier conversations stay mounted but hidden; look only at the shown one.
+        context.add_init_script("window.shown=selector=>[...document.querySelectorAll(selector)].find(node=>node.getClientRects().length)")
         context.add_init_script("""(() => {
             const viewport=new EventTarget();
             viewport.height=innerHeight;viewport.width=innerWidth;viewport.offsetTop=0;viewport.offsetLeft=0;
@@ -103,15 +106,19 @@ def exercise(browser, base, fixtures):
         page.evaluate("top=>document.documentElement.style.setProperty('--acs-top-safe',top+'px')",safe_top)
         for route in ('direct-message/'+thread,'messages/'+group):
             page.evaluate('(route)=>location.hash=route',route)
-            composer=page.locator('.chat-form textarea')
+            kind='Group' if route.startswith('messages/') else 'Direct'
+            log=page.locator('.chat-log[aria-label="%s messages"]:visible'%kind)
+            # The previous conversation stays on screen until the next one slides in.
+            expect(log).to_have_count(1)
+            expect(page.locator('.chat-log:visible')).to_have_count(1)
+            composer=page.locator('.chat-form:visible textarea')
             expect(composer).to_be_visible()
-            log=page.locator('.chat-log')
             expect(log.locator('article').first).to_be_attached()
             print(browser.browser_type.name,width,route.split('/')[0],flush=True)
-            page.wait_for_function("() => document.querySelector('.chat-log').scrollHeight > document.querySelector('.chat-log').clientHeight",timeout=5000)
+            page.wait_for_function("() => shown('.chat-log').scrollHeight > shown('.chat-log').clientHeight",timeout=5000)
             check_chat_underlay(log)
             if width==390 and route.startswith('messages/'):
-                header=page.locator('.group-chat-header')
+                header=page.locator('.group-chat-header:visible')
                 expect(header.locator('[data-peer-avatar]')).to_be_visible()
                 expect(header.locator('.chat-header-actions .chat-icon:visible')).to_have_count(4)
                 for narrow in (320,360,390):
@@ -141,15 +148,15 @@ def exercise(browser, base, fixtures):
                         assert g['header'] is None and abs(g['content']['top']-offset-safe_top)<=1,g
                         reclaimed=initial['header']['height']-safe_top
                         assert abs(g['thread']['top']-offset-initial['thread']['top']+reclaimed)<=1,g
-                        expect(page.locator('.chat-header h1')).to_be_visible()
-                        expect(page.locator('.chat-header a[href="#messages"]')).to_be_visible()
+                        expect(page.locator('.chat-header:visible h1')).to_be_visible()
+                        expect(page.locator('.chat-header:visible a[href="#messages"]')).to_be_visible()
                     assert g['composer']['bottom'] <= g['content']['bottom']+1 and g['log']['height']>0,g
                     assert log.evaluate('(e)=>Math.abs(e.scrollHeight-e.clientHeight-e.scrollTop) < 2'),g
                 if width==390:
                     keyboard(page,510)
                     composer.fill('One\nTwo\nThree\nFour\nFive\nSix')
                     page.wait_for_function("""() => {
-                        const form=document.querySelector('.chat-form'), log=document.querySelector('.chat-log');
+                        const form=shown('.chat-form'), log=shown('.chat-log');
                         return form.offsetHeight>110 && parseFloat(log.style.getPropertyValue('--chat-underlay-bottom'))===form.offsetHeight;
                     }""")
                     check_chat_underlay(log)
@@ -157,19 +164,25 @@ def exercise(browser, base, fixtures):
                     for key in ('Enter', 'D', 'Backspace', 'Backspace'):
                         composer.press(key)
                         page.wait_for_function("""() => {
-                            const form=document.querySelector('.chat-form');
-                            const log=document.querySelector('.chat-log');
+                            const form=shown('.chat-form');
+                            const log=shown('.chat-log');
                             const last=log.querySelector('article:last-of-type');
                             const gap=form.getBoundingClientRect().top-last.getBoundingClientRect().bottom;
                             return Math.abs(gap-10)<=1 && log.scrollHeight-log.clientHeight-log.scrollTop<=1;
                         }""", timeout=2000)
+                    # WebKit can resize the content-sized composer a frame late; let it
+                    # settle so the scroll below is not undone by that earlier keystroke.
+                    sizes=[]
+                    while len(sizes)<4 or len(set(sizes[-4:]))>1:
+                        sizes.append(page.evaluate("()=>shown('.chat-form').offsetHeight+','+shown('.chat-log').clientHeight"))
+                        page.wait_for_timeout(50)
                     log.evaluate('(el)=>el.scrollTop-=120')
                     expect(page.get_by_role('button', name='Go to bottom')).to_be_visible()
                     scroll=log.evaluate('(el)=>el.scrollTop')
                     composer.press('Enter')
                     composer.press('D')
                     page.wait_for_function("""() => {
-                        const form=document.querySelector('.chat-form'), log=document.querySelector('.chat-log');
+                        const form=shown('.chat-form'), log=shown('.chat-log');
                         return parseFloat(log.style.getPropertyValue('--chat-underlay-bottom'))===form.offsetHeight;
                     }""")
                     assert abs(log.evaluate('(el)=>el.scrollTop')-scroll)<=1
@@ -318,9 +331,11 @@ def exercise(browser, base, fixtures):
 
 
 with tempfile.TemporaryDirectory(prefix='atlcs-shell-') as scratch:
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1',0))
-        port=str(sock.getsockname()[1])
+    port=os.environ.get('ATLCS_FIXTURE_PORT')
+    if not port:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            port=str(sock.getsockname()[1])
     base='http://127.0.0.1:'+port
     db=Path(scratch,'hub.sqlite')
     with open(Path(scratch,'preview.log'),'w+') as log:
@@ -349,7 +364,7 @@ with tempfile.TemporaryDirectory(prefix='atlcs-shell-') as scratch:
                 conn.executemany('INSERT INTO messages(group_id,user_id,body,created) VALUES (?,?,?,?)',
                     [(group,user,'Group layout fixture '+str(i),now+i) for i in range(40)])
             with sync_playwright() as p:
-                for engine in ('chromium','webkit'):
+                for engine in os.environ.get('ATLCS_SHELL_BROWSERS','chromium,webkit').split(','):
                     browser=getattr(p,engine).launch()
                     exercise(browser,base,fixtures)
                     browser.close()

@@ -1,6 +1,15 @@
-"""Exercise published Glimmers with two disposable local preview accounts."""
+"""Exercise published Glimmers with two disposable local preview accounts.
+
+Needs ATLCS_TEST_URL and ATLCS_PREVIEW_DB of a running preview. The fixture registers both accounts and
+approves their community access in that database; the test video comes from ATLCS_GLIMMER_TEST_VIDEO
+or is made with ffmpeg."""
 import base64
 import os
+import sqlite3
+import subprocess
+import tempfile
+import time
+from uuid import uuid4
 from io import BytesIO
 from PIL import Image
 from pathlib import Path
@@ -11,10 +20,35 @@ from playwright.sync_api import expect, sync_playwright
 
 base = os.environ.get('ATLCS_TEST_URL', 'http://127.0.0.1:43920').rstrip('/')
 assert urlsplit(base).hostname in {'127.0.0.1', 'localhost'}, 'Use an isolated local preview'
-owner_token = os.environ['ATLCS_GLIMMER_OWNER_SESSION']
-viewer_token = os.environ['ATLCS_GLIMMER_VIEWER_SESSION']
+database = os.environ.get('ATLCS_PREVIEW_DB')
 viewer_name = os.environ.get('ATLCS_GLIMMER_VIEWER_NAME', 'Glimmer Viewer')
-video = Path(os.environ['ATLCS_GLIMMER_TEST_VIDEO']).read_bytes()
+
+
+def make_video():
+    """A short H.264 clip, from ATLCS_GLIMMER_TEST_VIDEO or made with ffmpeg."""
+    if os.environ.get('ATLCS_GLIMMER_TEST_VIDEO'):
+        return Path(os.environ['ATLCS_GLIMMER_TEST_VIDEO']).read_bytes()
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder, 'clip.mp4')
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=4:size=320x568:rate=30',
+                        '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-movflags', '+faststart', str(out)], check=True)
+        return out.read_bytes()
+
+
+def account(playwright, name):
+    """Register a disposable account and approve its community access in the preview database."""
+    api = playwright.request.new_context(base_url=base)
+    email = str(uuid4()) + '@example.test'
+    result = api.post('/api/auth/register', data={'name': name, 'email': email, 'password': 'GlimmerFixture123!'})
+    assert result.ok, result.text()
+    token = next(c['value'] for c in api.storage_state()['cookies'] if c['name'] == 'acs_account')
+    api.dispose()
+    with sqlite3.connect(database) as db:
+        user = db.execute('SELECT user_id FROM accounts WHERE email=?', (email,)).fetchone()[0]
+        db.execute('INSERT OR IGNORE INTO community_memberships(user_id,approved_at) VALUES (?,?)', (user, int(time.time() * 1000)))
+    return token
+
+
 photo = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC9sAAAAASUVORK5CYII=')
 
 
@@ -145,7 +179,7 @@ def expect_author_header(page, name):
     }""")
 
 
-def exercise(browser, engine):
+def exercise(browser, engine, owner_token, viewer_token):
     owner = context_for(browser, owner_token)
     viewer = context_for(browser, viewer_token)
     profile = owner.request.post(base + '/api/profile', multipart={
@@ -554,9 +588,12 @@ def exercise(browser, engine):
 
 
 with sync_playwright() as playwright:
+    assert database, 'Set ATLCS_PREVIEW_DB to the preview database'
+    video = make_video()
     for engine in os.environ.get('ATLCS_GLIMMER_BROWSERS', 'chromium,webkit').split(','):
+        owner_token, viewer_token = account(playwright, 'Glimmer Owner'), account(playwright, viewer_name)
         browser = getattr(playwright, engine).launch()
         try:
-            exercise(browser, engine)
+            exercise(browser, engine, owner_token, viewer_token)
         finally:
             browser.close()

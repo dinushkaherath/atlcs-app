@@ -1,17 +1,22 @@
 """Verify instrument chord charts with an isolated mobile song fixture."""
 import os
+import uuid
 from playwright.sync_api import sync_playwright
 
 base = os.environ.get('ATLCS_TEST_URL', 'http://127.0.0.1:4189')
 with sync_playwright() as p:
     for engine in ('chromium', 'webkit'):
         browser = getattr(p, engine).launch()
-        context = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, service_workers='block')
+        # Songs need a signed-in account; register a throwaway one and reuse its cookie.
+        api = p.request.new_context(base_url=base)
+        assert api.post('/api/auth/register', data={'name': 'Chord fixture', 'email': uuid.uuid4().hex + '@example.test', 'password': 'SomePassword123!'}).ok
+        context = browser.new_context(storage_state=api.storage_state(), viewport={'width': 390, 'height': 844}, has_touch=True, service_workers='block')
+        api.dispose()
         context.route('**/api/songbase-library**', lambda r: r.fulfill(status=503))
         context.route('**/api/songs/123', lambda r: r.fulfill(json={
             'title': 'Chord fixture', 'language': 'english', 'lyrics': '### Original\n1\n[C]Amazing [G/B]grace\n[C]Again [A#]and [G7]again\n\n2\nAmazing grace\n### Alternate\n[F]Another [Am]version [D]with [G]six [Em]distinct [C]chords'
         }))
-        context.add_init_script("localStorage.setItem('atlcs:browser-setup-opt-out', '1')")
+        context.add_init_script("localStorage.setItem('atlcs:browser-setup-opt-out', '1'); localStorage.setItem('atlcs:welcome-guide-seen', '1')")
         page = context.new_page()
         page.goto(base + '/#songs/123')
         row = page.locator('.song-chord-charts')

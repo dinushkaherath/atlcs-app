@@ -1,6 +1,10 @@
-"""Verify exact search phrase highlighting in Bible and Sing destinations."""
+"""Verify exact search phrase highlighting in Bible and Sing destinations.
+
+Signed-out visitors only see the sign-in screen, so the app is opened with a
+freshly registered preview account."""
 import os
 import re
+import uuid
 from playwright.sync_api import expect, sync_playwright
 
 base = os.environ.get('ATLCS_TEST_URL', 'http://127.0.0.1:4178')
@@ -17,8 +21,17 @@ def expect_fade(marks):
 with sync_playwright() as p:
     for engine in ('chromium', 'webkit'):
         browser = getattr(p, engine).launch()
-        context = browser.new_context(service_workers='block', viewport={'width': 1200, 'height': 800})
-        context.add_init_script("localStorage.setItem('atlcs:guest:keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:browser-setup-opt-out', '1')")
+        api = p.request.new_context(base_url=base)
+        registered = api.post('/api/auth/register', data={
+            'name': 'Search Fixture', 'email': uuid.uuid4().hex + '@example.test', 'password': 'SearchFixture123!'})
+        assert registered.ok, registered.text()
+        profile = api.get('/api/profile').json()
+        assert profile['storageId'] and not profile['keyboardPromptPending'], profile
+        context = browser.new_context(service_workers='block', viewport={'width': 1200, 'height': 800},
+                                      storage_state=api.storage_state())
+        api.dispose()
+        # Device preferences are stored per signed-in account.
+        context.add_init_script("localStorage.setItem('atlcs:account:" + profile['storageId'] + ":keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:browser-setup-opt-out', '1')")
         context.route('**/api/songbase-library**', lambda r: r.fulfill(status=503))
         context.route('**/assets/song-index.json', lambda r: r.fulfill(json=[song, second]))
         for item in (song, second):

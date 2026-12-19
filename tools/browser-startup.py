@@ -1,6 +1,11 @@
-"""Exercise mobile launch and service worker recovery against a local npm preview."""
+"""Exercise mobile launch and service worker recovery against a local npm preview.
+
+Signed-out visitors only see the sign-in screen, so the launch uses a freshly
+registered preview account (its cookies are host-only, so they also apply to
+the relay's port)."""
 import http.client
 import os
+import uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 from urllib.parse import urlsplit
@@ -10,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 base = os.environ.get('ATLCS_TEST_URL', 'http://127.0.0.1:4178').rstrip('/')
 
 upstream = urlsplit(base)
+preview = base
 
 
 class PreviewRelay(BaseHTTPRequestHandler):
@@ -18,7 +24,10 @@ class PreviewRelay(BaseHTTPRequestHandler):
             return
         conn = http.client.HTTPConnection(upstream.hostname, upstream.port)
         try:
-            conn.request('GET', self.path)
+            # Forward the request headers so the account cookie reaches the preview.
+            headers = {key: value for key, value in self.headers.items()
+                       if key.lower() not in ('host', 'connection', 'accept-encoding')}
+            conn.request('GET', self.path, headers=headers)
             response = conn.getresponse()
             self.send_response(response.status)
             for key, value in response.getheaders():
@@ -48,7 +57,13 @@ with RelayServer(('127.0.0.1', 0), PreviewRelay) as server, sync_playwright() as
     for engine in os.environ.get('ATLCS_STARTUP_BROWSERS', 'chromium,webkit').split(','):
         server.offline = False
         browser = getattr(playwright, engine).launch()
-        context = browser.new_context(**playwright.devices['iPhone 13'])
+        # The relay only passes GET requests; register directly with the preview.
+        api = playwright.request.new_context(base_url=preview)
+        registered = api.post('/api/auth/register', data={
+            'name': 'Startup Fixture', 'email': uuid.uuid4().hex + '@example.test', 'password': 'StartupFixture123!'})
+        assert registered.ok, registered.text()
+        context = browser.new_context(**playwright.devices['iPhone 13'], storage_state=api.storage_state())
+        api.dispose()
         page = context.new_page()
         page.goto(base + '/#home', wait_until='domcontentloaded')
         expect(page.locator('.home-compact')).to_be_visible()

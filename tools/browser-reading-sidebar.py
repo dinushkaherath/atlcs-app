@@ -1,5 +1,9 @@
-"""Verify reading plans stay available alongside the wide Bible reader."""
+"""Verify reading plans stay available alongside the wide Bible reader.
+
+Signed-out visitors only see the sign-in screen, so the app is opened with a
+freshly registered preview account."""
 import os
+import uuid
 from datetime import date
 from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
@@ -21,9 +25,18 @@ def check_ebook_position(ebooks):
 with sync_playwright() as p:
     for engine in ('chromium', 'webkit'):
         browser = getattr(p, engine).launch()
-        context = browser.new_context(viewport={'width': 1200, 'height': 800}, service_workers='block')
+        api = p.request.new_context(base_url=base)
+        registered = api.post('/api/auth/register', data={
+            'name': 'Reading Fixture', 'email': uuid.uuid4().hex + '@example.test', 'password': 'ReadingFixture123!'})
+        assert registered.ok, registered.text()
+        storage = api.get('/api/profile').json()['storageId']
+        assert storage
+        context = browser.new_context(viewport={'width': 1200, 'height': 800}, service_workers='block',
+                                      storage_state=api.storage_state())
+        api.dispose()
+        # Device preferences are stored per signed-in account.
         context.add_init_script("""localStorage.setItem('atlcs:browser-setup-opt-out','1');
-            localStorage.setItem('atlcs:guest:bible',JSON.stringify({book:42,chapter:3,verse:20}));""")
+            localStorage.setItem('atlcs:account:%s:bible',JSON.stringify({book:42,chapter:3,verse:20}));""" % storage)
         context.route('**/api/songbase-library**', lambda r: r.fulfill(status=503))
         context.route('**/api/reading-schedule', lambda r: r.fulfill(json={'entries': [[today, 'John 3-4']]}))
         context.route('**/api/reading-plans', lambda r: r.fulfill(json={'plans': [

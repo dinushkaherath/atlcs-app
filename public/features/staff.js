@@ -814,14 +814,21 @@ export async function renderStaff(host,part,label='Team'){
         updateHistoryButtons();
         clearTimeout(noteTimer);
         noteTimer=setTimeout(()=>void flushNotes(),1000);
-        form.querySelector('[data-note-status]').textContent='Unsaved';
+        setNoteStatus(row.week,'Unsaved');
       };
       field.onblur=()=>void flushNotes();
+      // Saving redraws the week: show its latest note status in the new form too.
+      if(noteStatus.week===row.week)form.querySelector('[data-note-status]').textContent=noteStatus.text;
     }
     restoreFocus(overlapIds);
     revealReplaySlot();
   }
-  let noteTimer,noteBase,noteSave;
+  let noteTimer,noteBase,noteSave,noteStatus={};
+  function setNoteStatus(week,text){
+    noteStatus={week,text};
+    const status=content.querySelector('[data-note-status]');
+    if(status&&getWeekSafe()?.week===week)status.textContent=text;
+  }
   async function persistWeekNotes(base,notes,{replaying=false}={}){
     if(base.notes===notes)return {message:'Saved',warning:false};
     const key=base.term_id+'/'+base.week;
@@ -853,8 +860,7 @@ export async function renderStaff(host,part,label='Team'){
     if(noteSave)return (await noteSave)&&flushNotes();
     if(!noteBase)return true;
     const base=noteBase,notes=weekNotes;
-    const status=content.querySelector('[data-note-status]');
-    if(status)status.textContent='Saving…';
+    setNoteStatus(base.week,'Saving…');
     inform('Saving…');
     noteSave=(async()=>{
       try{
@@ -862,10 +868,10 @@ export async function renderStaff(host,part,label='Team'){
         if(base.notes!==notes)remember({kind:'notes',before:base,after:getWeek(base.week)});
         noteBase=weekNotes===notes?null:getWeek(base.week);
         if(!noteBase)weekNotes=null;
-        if(status)status.textContent=message;
+        setNoteStatus(base.week,message);
         inform(message,warning);
         return true;
-      }catch(error){inform(error.message,true);if(status)status.textContent=error.message;return false;}
+      }catch(error){inform(error.message,true);setNoteStatus(base.week,error.message);return false;}
       finally{noteSave=null;updateHistoryButtons();}
     })();
     return noteSave;

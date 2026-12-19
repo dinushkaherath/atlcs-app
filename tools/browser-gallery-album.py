@@ -1,4 +1,4 @@
-"""Verify the public image-first Gallery using an isolated preview database."""
+"""Verify the image-first Gallery (signed-in accounts) using an isolated preview database."""
 import base64, os, sqlite3, subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,9 +25,15 @@ with sqlite3.connect(database) as db:
     db.execute("INSERT INTO asset_library(id,category,title,mime,image_base64,created,gallery) VALUES(?,?,?,?,?,?,0)",(uuid4().hex,'member','Private album fixture','image/jpeg',encoded,dec+10000))
 
 with sync_playwright() as w:
+    # Gallery needs sign-in (community approval is not required); a signed-out visitor sees no items.
+    api=w.request.new_context(base_url=base)
+    assert api.get('/api/gallery?q=&type=all&offset=0').status==401
+    result=api.post('/api/auth/register',data={'name':'Gallery viewer','email':uuid4().hex+'@example.test','password':'GalleryViewer123!'})
+    assert result.ok,result.text()
+    state=api.storage_state()
     for engine in ('chromium','webkit'):
         browser=w.chromium.launch(channel='chrome',headless=True) if engine=='chromium' else w.webkit.launch()
-        ctx=browser.new_context(viewport={'width':390,'height':844});ctx.add_init_script("localStorage.setItem('atlcs:welcome-guide-seen','1');localStorage.setItem('atlcs:browser-setup-opt-out','1')")
+        ctx=browser.new_context(viewport={'width':390,'height':844},storage_state=state);ctx.add_init_script("localStorage.setItem('atlcs:welcome-guide-seen','1');localStorage.setItem('atlcs:browser-setup-opt-out','1')")
         page=ctx.new_page();page.goto(base+'/#gallery',wait_until='domcontentloaded');expect(page.get_by_role('heading',name='Gallery',exact=True)).to_be_visible();expect(page.locator('.gallery-tile')).to_have_count(30);expect(page.locator('.gallery-count')).to_have_text('30+ items');expect(page.get_by_role('heading',name='December 2026')).to_be_visible();expect(page.get_by_role('heading',name='November 2026')).to_be_visible();assert page.locator('.gallery-tile').filter(has_text='Private album fixture').count()==0
         # Pagination appends within the existing month instead of repeating headings.
         page.get_by_role('button',name='Load more').click();expect(page.locator('.gallery-tile')).to_have_count(35);expect(page.locator('.gallery-count')).to_have_text('35 items');expect(page.get_by_role('heading',name='November 2026')).to_have_count(1)

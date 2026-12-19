@@ -29,7 +29,7 @@ def seed(db,users):
     return ids
 def main(fn,engine):
   with tempfile.TemporaryDirectory() as s:
-    k=socket.socket();k.bind(('127.0.0.1',0));port=str(k.getsockname()[1]);k.close()
+    k=socket.socket();k.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);k.bind(('127.0.0.1',int(os.environ.get('ATLCS_FIXTURE_PORT',0))));port=str(k.getsockname()[1]);k.close()
     base='http://127.0.0.1:'+port;dbp=Path(s,'hub.sqlite');log=open(Path(s,'l'),'w+')
     p=subprocess.Popen(['node','scripts/preview.mjs'],cwd=ROOT,env={**os.environ,'ATLCS_PREVIEW_DB':str(dbp),'ATLCS_PORT':port},stdout=log,stderr=log)
     try:
@@ -105,7 +105,9 @@ def f(page,base,ids,out):
     # A folder with files goes to trash with its contents.
     g.goto(L);row('Outreach').get_by_role('button',name='Actions').click();g.get_by_role('menuitem',name='Move to trash').click();g.locator('dialog[open]').get_by_role('button',name='Move to trash').click();expect(g.locator('.library-main [role=status]')).to_contain_text('Moved to trash');expect(row('Outreach')).to_have_count(0)
     # keyboard
-    g.keyboard.press('/');g.keyboard.type('guide');g.keyboard.press('ArrowDown');g.keyboard.press('Enter');expect(ed).to_contain_text('after move',timeout=20000)
+    g.keyboard.press('/');g.keyboard.type('guide')
+    # Search redraws once typing pauses (120 ms), so wait for the match before moving into the list.
+    expect(g.locator('.library-list > .library-item')).to_have_count(1);expect(row('Guide')).to_be_visible();g.keyboard.press('ArrowDown');g.keyboard.press('Enter');expect(ed).to_contain_text('after move',timeout=20000)
     assert not errors,errors
 for engine in ('chromium','webkit'):
     main(f,engine)

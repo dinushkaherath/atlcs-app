@@ -1,5 +1,6 @@
 """Verify scrollable Bible presentation, search, verse tools, and plan restoration."""
 import os
+import uuid
 from playwright.sync_api import expect, sync_playwright
 
 base = os.environ.get('ATLCS_TEST_URL', 'http://127.0.0.1:49275')
@@ -11,10 +12,15 @@ with sync_playwright() as p:
     for engine in ('chromium', 'webkit'):
         browser = getattr(p, engine).launch()
         for mobile in (False, True):
-            context = browser.new_context(service_workers='block', viewport={
+            # Bible text needs a signed-in account: register a throwaway one.
+            api = p.request.new_context(base_url=base)
+            assert api.post('/api/auth/register', data={'name': 'Bible fixture', 'email': uuid.uuid4().hex + '@example.test', 'password': 'SomePassword123!'}).ok
+            storage = api.get('/api/profile').json()['storageId']
+            context = browser.new_context(storage_state=api.storage_state(), service_workers='block', viewport={
                 'width': 390 if mobile else 1200, 'height': 844 if mobile else 800
             }, is_mobile=mobile)
-            context.add_init_script("localStorage.setItem('atlcs:guest:keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:browser-setup-opt-out', '1')" +
+            api.dispose()
+            context.add_init_script(f"localStorage.setItem('atlcs:account:{storage}:keyboard-shortcuts', 'true'); localStorage.setItem('atlcs:browser-setup-opt-out', '1'); localStorage.setItem('atlcs:welcome-guide-seen', '1')" +
                 ("; Element.prototype.requestFullscreen = () => Promise.reject(new Error('Viewport fallback'))" if mobile else ""))
             context.route('**/api/songbase-library**', lambda r: r.fulfill(status=503))
             context.route('**/api/reading-schedule', lambda r: r.fulfill(json={'entries': [['2030-01-01', 'John 3-4']]}))
@@ -63,19 +69,26 @@ with sync_playwright() as p:
             assert stage.locator('.bible-flow-chapter').last.locator('.bible-verse-reference').first.inner_text() == 'John 4:1'
             if not mobile and page.evaluate('document.fullscreenEnabled'):
                 assert page.evaluate('document.fullscreenElement === document.documentElement')
-            # Presentation prevents changing a pre-existing verse selection.
+            # Keyboard Enter and Shift+arrows do not change the selection while
+            # presenting; a tap toggles a verse and the selection keeps its actions.
+            actions = dialog.get_by_role('group', name='Selected verse actions')
             page.keyboard.press('Enter')
             expect(selected).to_have_count(1)
-            expect(dialog.locator('.bible-actions:visible')).to_have_count(0)
+            expect(actions).to_be_visible()
             page.keyboard.press('ArrowDown')
             expect(verse(17)).to_be_focused()
             page.keyboard.press('Enter')
             page.keyboard.press('Shift+ArrowDown')
+            expect(selected).to_have_count(1)
+            expect(verse(16)).to_have_class('verse-selected bible-target')
+            verse(17).click()
+            expect(selected).to_have_count(2)
+            expect(actions.locator('[data-selection-reference]')).to_have_text('John 3:16–17')
             verse(17).click()
             expect(selected).to_have_count(1)
             expect(verse(16)).to_have_class('verse-selected bible-target')
             assert verse(17).evaluate("e => (getComputedStyle(e).userSelect || getComputedStyle(e).webkitUserSelect) === 'none'")
-            assert verse(16).evaluate("e => getComputedStyle(e).boxShadow === 'none'")
+            # A double tap toggles twice and never selects text.
             verse(17).locator("span").dblclick()
             assert page.evaluate("window.getSelection()?.toString() || ''") == ""
             expect(selected).to_have_count(1)
@@ -200,7 +213,9 @@ with sync_playwright() as p:
                 expect(dialog.locator('.bible-plan-chapter:visible')).to_have_count(1)
                 expect(target.locator('.bible-verse-reference')).to_have_text('John 4:10')
                 expect(target.locator('.bible-verse-reference')).to_be_visible()
-                expect(dialog.locator('.bible-actions:visible')).to_have_count(0)
+                # Only the presented chapter's selection actions remain.
+                expect(dialog.locator('.bible-actions:visible')).to_have_count(1)
+                expect(sections.nth(1).locator('.bible-actions')).to_be_visible()
                 expect(dialog.locator('[data-complete]')).not_to_be_visible()
                 assert stage.evaluate(centered, '.verse-selected')
                 page.keyboard.press('Space')
