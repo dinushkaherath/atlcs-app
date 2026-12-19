@@ -1,5 +1,5 @@
 import {lookupItemRoute} from '../item-links.js';
-import {requestJSON} from '../api.js';
+import {holdWork,requestJSON} from '../api.js';
 import {songVersions} from '../song-lyrics.js';
 import {mergeSongbase,hymnalBooks,hymnalDestination} from '../songbase-data.js';
 export {mergeSongbase};
@@ -83,6 +83,8 @@ export async function syncSongbase({force=false}={}){
   if(pending)return pending;
   if(!force&&Date.now()-lastAttempt<60000)return false;
   lastAttempt=Date.now();
+  // Quiet: the sync runs on its own and resumes from its cursor, so it only holds back automatic updates.
+  const release=holdWork('Songbase download',{quiet:true});
   pending=(async()=>{
     const previous=await savedLibrary();
     const bookIndex=indexFrom(previous);
@@ -150,7 +152,7 @@ export async function syncSongbase({force=false}={}){
       globalThis.window?.dispatchEvent(new Event('acs-songbase-updated'));
     }
     return finish(data);
-  })().catch(error=>{announceSync('failed',error?.message||'Unknown download error.');return false;}).finally(()=>{pending=null;});
+  })().catch(error=>{announceSync('failed',error?.message||'Unknown download error.');return false;}).finally(()=>{pending=null;release();});
   return pending;
 }
 export function startOfflineLibrary(){

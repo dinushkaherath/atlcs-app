@@ -15,7 +15,7 @@ import {mediaSortOptions,sortMedia} from './features/media-order.js';
 import {thumbnailData,homePhotoPreview} from './features/image-upload.js';
 import {youtubeChannelLookup,youtubeId,youtubePlaylistId} from './youtube.js';
 import {keyboardShortcutsEnabled,showDialog,bindSearchEnter,addPasswordToggle,addFieldClear,adminEditButtonsKey,promptAction,confirmAction,esc,get,heading,linkButton,empty,icon,notice,put,recordingDateLabel,iconButton} from './ui.js';
-import {api,requestJSON} from './api.js';
+import {api,holdWork,requestJSON} from './api.js';
 import {jsonRequest,bindForm,hasUnsavedInput,protectInput} from './features/forms.js';
 export async function uploadRecording(kind,file,onProgress,signal,staged) {
   const {key,partSize}=await api('admin/media-uploads',{...jsonRequest('POST',{kind,name:file.name,size:file.size}),signal});
@@ -592,7 +592,10 @@ export function renderAdmin(view,onChange) {
   const beginWork=()=>{
     activeWork++;
     refresh.disabled=true;
-    return ()=>{refresh.disabled=--activeWork>0;};
+    // Saves and uploads also hold back app updates and warn before the app is closed or reloaded.
+    const release=holdWork('Admin change');
+    let ended=false;
+    return ()=>{if(ended)return;ended=true;release();refresh.disabled=--activeWork>0;};
   };
   async function open(force=false,access) {
     if (!force&&(activeWork||view.hidden||hasUnsavedInput(area))) {refresh.hidden=false;return;}

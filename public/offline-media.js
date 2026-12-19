@@ -1,5 +1,6 @@
 import {recordDownload} from './media-analytics.js';
 import {youtubeId} from './youtube.js';
+import {holdWork} from './api.js';
 import {confirmAction,esc,heading,empty,notice,linkButton,iconButton} from './ui.js';
 
 const cacheName='atlcs-recorded-media';
@@ -217,6 +218,7 @@ export async function downloadRecording(item,mode,progress=()=>{},signal=new Abo
   const busy=()=>new Error('This recording is already downloading.');
   if(activeDownloads.has(key))throw busy();
   activeDownloads.add(key);
+  const release=holdWork('Recording download');
   try{
     const run=()=>transfer(item,mode,source,progress,signal);
     if(!navigator.locks?.request)return await run();
@@ -224,7 +226,7 @@ export async function downloadRecording(item,mode,progress=()=>{},signal=new Abo
       if(!lock)throw busy();
       return run();
     });
-  }finally{activeDownloads.delete(key);}
+  }finally{activeDownloads.delete(key);release();}
 }
 
 export async function recordingBlob(record){

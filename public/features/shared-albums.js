@@ -1,4 +1,4 @@
-import {api,sendUploadPart} from '../api.js';
+import {api,holdWork,sendUploadPart} from '../api.js';
 import {esc,heading,empty,linkButton,icon,iconButton,notice,confirmAction,showDialog,openShareLink,addFieldClear,initialProfile,get,put} from '../ui.js';
 import {jsonRequest,protectInput,protectDialog} from './forms.js';
 import {openAlbumViewer,sizeLabel,durationLabel,dayFormat,displayCopy,wantsDisplay} from './album-viewer.js';
@@ -767,6 +767,7 @@ function albumPage(view,id,startItem){
     if(chosen.length>50||total>shareLimit){notice('Choose up to 50 items and '+sizeLabel(shareLimit)+' at a time to save to Photos. These come to '+sizeLabel(total)+'.');return;}
     const job={key:chosen.map(i=>i.id).sort().join(),abort:new AbortController(),done:0,files:null};
     prepared=job;syncSelection();
+    const release=holdWork('Save to Photos download');
     try{
       const files=new Array(chosen.length);
       let next=0;
@@ -785,7 +786,7 @@ function albumPage(view,id,startItem){
       job.files=usable;syncSelection();
     }catch{
       if(prepared===job){prepared=null;syncSelection();notice('Some files could not be loaded. Try again.');}
-    }
+    }finally{release();}
   }
   async function downloadSelected(){
     const chosen=[...selected].map(i=>items.get(i)).filter(Boolean);

@@ -1,12 +1,12 @@
 import {hasUnsavedInput} from './forms.js';
 import {uploadsRunning} from './uploads.js';
-import {requestJSON} from '../api.js';
+import {requestJSON,workRunning} from '../api.js';
 const readVersion=()=>requestJSON('version.json',{cache:'no-store'},10000).then(({version})=>{
   if (typeof version!=='string'||!version) throw new Error('Invalid app version');
   return version;
 });
 const workerScript=version=>new URL('./sw.js?v='+encodeURIComponent(version),location.href).href;
-const updateDeferred=()=>hasUnsavedInput()||uploadsRunning()||Boolean(document.querySelector('.morning-revival[open], [data-sign-in-push-prompt][open]'));
+const updateDeferred=()=>hasUnsavedInput()||uploadsRunning()||workRunning()||Boolean(document.querySelector('.morning-revival[open], [data-sign-in-push-prompt][open]'));
 let runningVersion,pending,reloading=false;
 
 function installedVersion() {
@@ -61,7 +61,7 @@ export async function checkForUpdateWithStatus(report) {
   report('Checking for updates…');
   try {
     const updated=await reloadIfUpdated();
-    report(updated===null?'Update available. Save your changes, then check again.':updated?'Update found. Reloading…':'You’re up to date.');
+    report(updated===null?'Update available. Save your changes and let downloads and uploads finish, then check again.':updated?'Update found. Reloading…':'You’re up to date.');
   } catch {
     report('Could not check for updates. Try again in a moment.');
   }
@@ -92,5 +92,7 @@ export function startAppUpdates() {
   document.addEventListener('visibilitychange',checkWhenVisible);
   window.addEventListener('focus',checkWhenVisible);
   window.addEventListener('online',checkWhenVisible);
+  // A deferred update installs once the last download or upload holding it ends.
+  window.addEventListener('acs-work-idle',checkWhenVisible);
   window.addEventListener('pageshow',event=>{if (event.persisted) checkWhenVisible();});
 }

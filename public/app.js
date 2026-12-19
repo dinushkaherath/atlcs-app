@@ -3,7 +3,7 @@ import {createSearch} from './features/search.js';
 import {syncPreferences,startSync} from './preference-sync.js';
 import {migrateReadingStorage,offerGuestReadingImport} from './features/reading-storage.js';
 import {startContentSync} from './account-content.js';
-import {api,readNotificationsAt} from './api.js';
+import {api,readNotificationsAt,workRunning} from './api.js';
 import {profileForView,setKeyboardPreference,bindKeyboardPreference,keyboardShortcutsEnabled,openKeyboardHelp,showDialog,keepTabFocus,addFieldClear,get,put,icon,showAvatar,initialProfile,offlineProfileAtStartup,empty,linkButton,confirmAction,openShareLink,notice} from './ui.js';
 import {canonicalGlimmerRoute,itemRoute} from './item-links.js';
 import {internalTeamPart} from './team-routes.js';
@@ -711,7 +711,7 @@ function loadMedia({full=false}={}) {
 window.history.scrollRestoration='manual';
 window.addEventListener('acs-account-scope-changed',clearInputProtection);
 window.addEventListener('beforeunload',event=>{
-  if (!hasUnsavedInput()) return;
+  if (!hasUnsavedInput()&&!workRunning({leaving:true})) return;
   event.preventDefault();
   event.returnValue='';
 });

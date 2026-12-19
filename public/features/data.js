@@ -1,4 +1,4 @@
-import {requestJSON} from '../api.js';
+import {requestJSON,whileHolding} from '../api.js';
 import {bibleBookPath,bibleTranslations} from '../bible-translations.js';
 
 const translationCache='atlcs-bible-versions-v1';
@@ -42,12 +42,14 @@ function translationBook(code,book,requireCurrent=false){
 export async function downloadTranslation(code,progress){
   if(code==='rcv'||!Object.hasOwn(bibleTranslations,code))return;
   let done=0;
-  for(let start=0;start<66;start+=3){
-    await Promise.all(Array.from({length:Math.min(3,66-start)},async (_,offset)=>{
-      await translationBook(code,start+offset,true);
-      progress(++done);
-    }));
-  }
+  await whileHolding('Bible translation download',async()=>{
+    for(let start=0;start<66;start+=3){
+      await Promise.all(Array.from({length:Math.min(3,66-start)},async (_,offset)=>{
+        await translationBook(code,start+offset,true);
+        progress(++done);
+      }));
+    }
+  });
 }
 
 async function cachedBible(url){

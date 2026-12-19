@@ -434,3 +434,24 @@ export function api(path,init={}) {
     }
     if(error.status!==428||!paymentProtected||path.startsWith('payment-security/unlock')||init.signal?.aborted)throw error;await unlockPayments(account);if(deviceAccount!==account||init.signal?.aborted)throw new Error('The account or request changed. Reopen the tool and try again.');return send();});
 }
+
+// Work that a reload or an app update would cut off: downloads, and uploads outside the upload tray
+// (features/uploads.js has its own). Automatic updates wait while any is held. Closing or reloading the app warns
+// first unless the work is `quiet` (background work the person did not start and that picks up where it left off).
+const heldWork=new Set();
+export function holdWork(label,{quiet=false}={}){
+  const hold={label,quiet};
+  heldWork.add(hold);
+  let released=false;
+  return ()=>{
+    if(released)return;
+    released=true;
+    heldWork.delete(hold);
+    if(!heldWork.size&&typeof window!=='undefined')window.dispatchEvent(new Event('acs-work-idle'));
+  };
+}
+export async function whileHolding(label,work,options){
+  const release=holdWork(label,options);
+  try{return await work();}finally{release();}
+}
+export const workRunning=({leaving=false}={})=>[...heldWork].some(hold=>!leaving||!hold.quiet);
