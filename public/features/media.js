@@ -1,5 +1,6 @@
-import {bindChatPdfViewer} from './pdf-reader.js';
-import {bindPhotoPreviews} from './photo-viewer.js';
+// The photo viewer and PDF reader load when a recording page needs them.
+const bindPhotoPreviews=(...args)=>void import('./photo-viewer.js').then(module=>module.bindPhotoPreviews(...args));
+const bindChatPdfViewer=(...args)=>void import('./pdf-reader.js').then(module=>module.bindChatPdfViewer(...args));
 import {bindSearchEnter,get,put,esc,time,heading,searchField,bindSearchClear,linkButton,row,empty,recordingDateLabel,adminEditLink,youtubeMark,shareLinkButton,icon,iconButton,showDialog} from '../ui.js';
 import {stack,section,block,collectionLink} from './components.js';
 import {mediaSortOptions,sortMedia} from './media-order.js';

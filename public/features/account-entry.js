@@ -1,5 +1,4 @@
 import {initialProfile,reloadAccount,watchAccountExpiry} from '../ui.js';
-import {profileAccount,renderPasswordReset} from './account.js';
 
 export function accountEntry(){
   if(initialProfile?.email&&initialProfile.storageId){
@@ -28,7 +27,9 @@ export function accountEntry(){
   // A shared Library link sends visitors here to sign in, then back to the link.
   const destination=sessionStorage.getItem('acs:after-sign-in')??location.hash;
   sessionStorage.removeItem('acs:after-sign-in');
-  function render(){
+  // The sign-in forms load only for people who are not signed in.
+  async function render(){
+    const {profileAccount,renderPasswordReset}=await import('./account.js');
     if(location.hash==='#reset-password'){
       renderPasswordReset(form);
     }else{

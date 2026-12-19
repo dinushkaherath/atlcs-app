@@ -3,7 +3,6 @@ import {adminEditLink,esc,heading,linkButton,row} from '../ui.js';
 import {stack,section,block} from './components.js';
 import {dashboard,homeEvents,homeScripture,wireDashboard} from './dashboard.js';
 import {api} from '../api.js';
-import {mountPaymentSandbox} from './payment-sandbox.js';
 import {YouTubeMedia,youtubeVideoUrl} from '../youtube.js';
 import {bindSevenMinutes} from './seven-minutes.js';
 import {groupResources,resourcePage} from './resource-pages.js';
@@ -151,7 +150,7 @@ export async function renderMore(view){
     if(!view.isConnected||view.hidden)return;
     render();
     status.hidden=true;
-    mountPaymentSandbox(view,links);
+    void import('./payment-sandbox.js').then(({mountPaymentSandbox})=>{if(view.isConnected&&!view.hidden)mountPaymentSandbox(view,links);});
     sessionLookup('shop/availability').then(info=>{if(info.enabled&&links.isConnected&&!view.hidden)links.insertAdjacentHTML('beforeend',row({title:'Shop',href:'#shop',copy:'Merchandise and local pickup · Sandbox only',glyph:'folder'}));}).catch(()=>{});
     sessionLookup('giving').then(info=>{if(info.enabled&&links.isConnected&&!view.hidden)links.insertAdjacentHTML('beforeend',row({title:'Giving',href:'#giving',copy:'Support campus work · Sandbox only',glyph:'heart'}));}).catch(()=>{});
   }catch{if(view.isConnected)status.textContent='Resources could not load.';}

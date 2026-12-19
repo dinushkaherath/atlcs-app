@@ -10,6 +10,11 @@ import {auditDialog,clearInbox,colorDialog,colors,deleteForever,holdDialog,inbox
 import {freeName,fullTime,kinds,openMenu,opens,savedName,shortTime,size,typeFilters,typeIcon,typeName,typeOf,validTime} from './library-files.js';
 
 const path='staff/library';
+// Asks for the list with the tag of the one already shown; an unchanged list comes back without its items.
+async function listFrom(held,query,listen){
+  const result=await api(path+query+(held?.tag?(query?'&':'?')+'known='+held.tag:''),listen);
+  return result.unchanged?{...result,items:held.items}:result;
+}
 // The staff Library lives in Coordination. People outside staff, and link visitors, use #files.
 let root='#team/coord/library',rootName='Team Library';
 const itemTime=row=>[row.trashed_at,row.modified_at,row.created_at].find(validTime);
@@ -70,7 +75,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       <div class="library-heads">${[['name','Name'],['date','Modified'],['size','Size']].map(([id,label])=>`<button type="button" data-sort="${id}">${label}<span aria-hidden="true"></span></button>`).join('')}
       <select data-order aria-label="Sort by">${Object.entries(sorts).map(([id,label])=>`<option value="${id}" ${id===order?'selected':''}>${label}</option>`).join('')}</select></div>
       <div class="staff-row" data-actions></div></div>
-    <div role="status"></div><ul class="library-list"></ul>
+    <div role="status"></div><ul class="library-list"></ul><button type="button" class="button outline library-more" data-show-more hidden></button>
     <div class="library-foot"><small class="muted">${sharedMode?'You see only what has been shared with you. What you can do depends on the access you were given.':
       'Staff can open and edit everything unless a folder is restricted. Use Share to add people outside staff, restrict a folder or make a link. Every change is recorded in Activity.'}</small>
     <details class="library-keys"><summary>Keyboard shortcuts</summary>
@@ -82,6 +87,9 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   const status=find('[role=status]'),list=find('.library-list'),search=find('[type=search]'),picker=find('[type=file]:not([data-import],[data-folder-pick])'),importer=find('[data-import]'),folderPicker=find('[data-folder-pick]'),sort=find('[data-order]'),filter=find('[data-type-filter]'),all=find('[data-all]');
   const preview=bindViewer(list,dialogs,listen.signal),selected=new Set();
   let busy=false,rows=[],anchor,dragIds,byId,editing=[],searching=false,kept=new Set();
+  let sizesFor,folderTotals,folderContents,shownFor,shown=300;
+  const more=find('[data-show-more]');
+  more.onclick=()=>{shown+=300;draw();};
   if(!guest)offline.list(me.user).then(list=>{if(active()){kept=list;draw();}},()=>{});
   // Files whose contents match the search, asked of the Worker a moment after typing stops.
   let found={query:'',matches:new Map(),terms:[]},lookTimer;
@@ -286,18 +294,28 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     rows=items.filter(row=>(hear||(trash?row.trashed_at&&byId.get(row.parent)?.trashed_at!==row.trashed_at:recent?row.bytes!==null&&reachable(row):starredView?row.starred&&!row.trashed_at:mineView?row.mine&&!row.trashed_at&&(!row.parent||!byId.get(row.parent)?.mine):sharedView?(row.shared_with_me||row.shared_root)&&!row.trashed_at:
       searching?reachable(row):crumbs&&!row.trashed_at&&row.parent===parent&&!(!parent&&!sharedMode&&row.shared_root)))&&
       (row.name.toLowerCase().includes(query)||Boolean(inside?.has(row.id))||(row.labels??[]).some(label=>label.toLowerCase().includes(query)))&&(!type||typeOf(row)===type));
-    // Use the whole inventory so search never changes a folder's size.
-    const totals=new Map(),contents=new Map();
-    for(const file of items){
-      if(file.trashed_at||!file.parent)continue;
-      contents.set(file.parent,(contents.get(file.parent)||0)+1);
-      if(file.bytes!==null)for(const folder of ancestry(file.parent)||[])totals.set(folder.id,(totals.get(folder.id)||0)+file.bytes);
+    // Use the whole inventory so search never changes a folder's size. Worked out once per list, not per keystroke.
+    if(sizesFor!==items){
+      sizesFor=items;folderTotals=new Map();folderContents=new Map();
+      for(const file of items){
+        if(file.trashed_at||!file.parent)continue;
+        folderContents.set(file.parent,(folderContents.get(file.parent)||0)+1);
+        if(file.bytes!==null)for(const folder of ancestry(file.parent)||[])folderTotals.set(folder.id,(folderTotals.get(folder.id)||0)+file.bytes);
+      }
     }
+    const totals=folderTotals,contents=folderContents;
     const bytes=row=>row.bytes??totals.get(row.id)??0,time=row=>itemTime(row)||0;
     const by=recent?'date':sort.value;
     const compare={name:sortName,reverse:(a,b)=>sortName(b,a),date:(a,b)=>time(b)-time(a),oldest:(a,b)=>time(a)-time(b),size:(a,b)=>bytes(b)-bytes(a),smallest:(a,b)=>bytes(a)-bytes(b)}[by];
     rows.sort((a,b)=>Number(b.bytes===null)-Number(a.bytes===null)||compare(a,b)||sortName(a,b));
     if(recent)rows.length=Math.min(rows.length,60);
+    // Long results (search, trash, your files) draw 300 rows at a time.
+    const shape=[view,parent,query,type,by].join('\n');
+    if(shape!==shownFor){shownFor=shape;shown=300;}
+    const total=rows.length;
+    if(rows.length>shown)rows.length=shown;
+    more.hidden=total<=rows.length;
+    more.textContent='Show '+Math.min(300,total-rows.length)+' more of '+(total-rows.length);
     // Photos get a small preview the first time an editor sees them, a few at a time.
     if(!trash&&!hear)for(const row of rows.filter(row=>typeOf(row)==='image'&&!row.thumbnail&&row.editable&&!row.url&&row.bytes<=20_000_000).slice(0,3))
       makeThumbnail(row.id).then(made=>{if(made){row.thumbnail=1;if(active())draw();}});
@@ -352,7 +370,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     try{
       const message=await work();
       if(refresh&&active()){
-        data={...data,...await api(path+'?items=1',listen)};
+        data={...data,...await listFrom(data,'?items=1',listen)};
         if(active())draw();
       }
       status.textContent=message||'';
@@ -710,7 +728,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   }
   window.addEventListener('acs-library-uploaded',async()=>{
     if(!active())return;
-    try{data={...data,...await api(path+'?items=1',listen)};if(active())draw();}catch{}
+    try{data={...data,...await listFrom(data,'?items=1',listen)};if(active())draw();}catch{}
   },listen);
   find('[data-create]').onclick=event=>createMenu(event.currentTarget);
   find('[data-activity]').onclick=()=>showHistory(null);
@@ -927,7 +945,10 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     }else if(event.target.closest('[data-restore]'))act('restore',[row]).catch(report);
     else if(event.target.closest('[data-forever]'))act('delete',[row]).catch(report);
   };
-  search.oninput=filter.onchange=draw;
+  filter.onchange=draw;
+  // Typing redraws once it pauses, not on every key.
+  let typing;
+  search.oninput=()=>{clearTimeout(typing);typing=setTimeout(draw,120);};
   sort.onchange=()=>{order=sort.value;draw();};
   document.addEventListener('keydown',event=>{
     if(!active()||content.inert||busy||sweep||event.defaultPrevented||event.isComposing||event.altKey||
@@ -1133,10 +1154,10 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const current=data,full=inventory;
     inventory=false;
     try{
-      const latest=await api(full?path:path+'?items=1',listen);
+      const latest=await listFrom(data,full?'':'?items=1',listen);
       if(!active()||busy||pressed||sweep||dragIds||panel.querySelector('.library-menu')||current!==data||dialogs.querySelector('dialog[open]'))return;
       stale=queued;
-      if(JSON.stringify(data.items)===JSON.stringify(latest.items)){
+      if(data.items===latest.items||JSON.stringify(data.items)===JSON.stringify(latest.items)){
         if(!full||JSON.stringify(data.storage)===JSON.stringify(latest.storage))return;
         if(!hear){
           data={...data,...latest};memory={user:me.user,mode:root,data};
@@ -1170,9 +1191,11 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     folderHash=undefined;
   },{...listen,capture:true});
   dialogs.addEventListener('close',()=>{if(stale){inventory=true;void update();}},{...listen,capture:true});
+  // Without the live connection the list is checked every 10 seconds (an unchanged list is a small answer).
+  let offlineCheck=0;
   const fallback=setInterval(()=>{
     if(document.hidden||!active())return;
-    if(source?.readyState!==1)invalidate('sync');
+    if(source?.readyState!==1){if(Date.now()-offlineCheck>=10000){offlineCheck=Date.now();invalidate('sync');}}
     else if(stale)void update();
   },2500);
   const reconcile=setInterval(()=>invalidate('sync'),45000);

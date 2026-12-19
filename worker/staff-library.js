@@ -239,6 +239,13 @@ async function copyFile(env,identity,source,item,name,parent,ctx,tokens){
   }
   return json({id:item});
 }
+// The list carries a tag of its items; a client that already holds that list gets only "unchanged".
+async function listAnswer(payload,known){
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload.items)));
+  const tag=[...new Uint8Array(digest).slice(0,12)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  if(known===tag){const {items,...rest}=payload;return json({...rest,unchanged:true,tag});}
+  return json({...payload,tag});
+}
 async function operate(request,env,identity,id,ctx,tokens){
   const {DB:db,MEDIA_BUCKET:bucket}=env;
   const {method}=request,user=identity.userId;
@@ -251,6 +258,18 @@ async function operate(request,env,identity,id,ctx,tokens){
       if(!identity.email)throw new RequestError('Sign in to share.',401);
       return findPeople(db,identity,params.get('people'));
     }
+    const listing=!['people','policy','q','activity','editing','drive'].some(key=>params.has(key));
+    const listQuery=()=>query(`SELECT l.id,l.parent,l.name,coalesce(l.format,l.kind) AS kind,l.bytes,l.created_at,l.modified_at,l.trashed_at,l.revision,
+      CASE WHEN l.format='link' THEN l.content->>'url' END AS link,CASE WHEN l.object_key LIKE 'gdrive-ref:%' THEN substr(l.object_key,12) END AS drive_ref,CASE WHEN l.format='shortcut' THEN l.content->>'target' END AS target,
+      l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
+      p.name AS modified_by,p.user_id AS modified_by_id,
+      l.staff_access,l.link_access,l.link_token,EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id) AS has_shares,
+      EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id AND s.user_id=?) AS shared_with_me
+      FROM staff_library l LEFT JOIN profiles p ON p.user_id=coalesce(l.modified_by,CASE WHEN l.modified_at IS NULL THEN l.creator END)
+      ORDER BY l.bytes IS NOT NULL,l.name,l.id`,identity.userId,identity.userId,identity.userId).all();
+    // The list is read alongside who may see what, not after it.
+    const early=listing?listQuery():null;
+    early?.catch(()=>{});
     const roles=await libraryRoles(db,identity,tokens);
     const visible=[...roles].filter(([,access])=>access?.role).map(([key])=>key);
     if(params.has('policy'))return policyInfo(db,identity);
@@ -265,14 +284,7 @@ async function operate(request,env,identity,id,ctx,tokens){
       }
       return libraryActivity(db,params,visible,auditActions);
     }
-    const items=query(`SELECT l.id,l.parent,l.name,coalesce(l.format,l.kind) AS kind,l.bytes,l.created_at,l.modified_at,l.trashed_at,l.revision,
-      CASE WHEN l.format='link' THEN l.content->>'url' END AS link,CASE WHEN l.object_key LIKE 'gdrive-ref:%' THEN substr(l.object_key,12) END AS drive_ref,CASE WHEN l.format='shortcut' THEN l.content->>'target' END AS target,
-      l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
-      p.name AS modified_by,p.user_id AS modified_by_id,
-      l.staff_access,l.link_access,l.link_token,EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id) AS has_shares,
-      EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id AND s.user_id=?) AS shared_with_me
-      FROM staff_library l LEFT JOIN profiles p ON p.user_id=coalesce(l.modified_by,CASE WHEN l.modified_at IS NULL THEN l.creator END)
-      ORDER BY l.bytes IS NOT NULL,l.name,l.id`,identity.userId,identity.userId,identity.userId).all();
+    const items=early??listQuery();
     const shape=results=>{
       const out=[];
       for(const row of results){
@@ -292,12 +304,12 @@ async function operate(request,env,identity,id,ctx,tokens){
     const extra=linked?{linked:(await query('SELECT id FROM staff_library WHERE link_token=? AND link_access IS NOT NULL AND trashed_at IS NULL',linked).first())?.id??null}:{};
     if(linked&&!extra.linked)throw new RequestError('This link was turned off or reset. Ask for a new one.',404);
     if(linked&&!roles.get(extra.linked)?.role)throw new RequestError(identity.email?'This link is limited to signed-in ACS accounts that have access.':'Sign in to open this link.',identity.email?403:401);
-    if(params.has('items')||!staff)return json({items:shape((await items).results),maxFile,maxLarge,...extra});
+    if(params.has('items')||!staff)return listAnswer({items:shape((await items).results),maxFile,maxLarge,...extra},params.get('known'));
     const [{results},storage,drive]=await Promise.all([items,teamStorage(env,true,ctx).catch(()=>null),
       driveSettingsRow(db).catch(()=>null)]);
     // Large uploads go to Google Drive when an administrator has connected it.
     const connected=Boolean(drive?.connected)&&driveConfigured(env);
-    return json({items:shape(results),maxFile,maxLarge,storage,drive:{connected,max:maxDrive,...(identity.admin?{email:drive?.email??null,folder:drive?.folder_name?{name:drive.folder_name,drive:drive.folder_drive}:null,full:Boolean(drive?.full_access),movable:drive?.movable??0,movable_bytes:drive?.movable_bytes??0}:{})},...extra});
+    return listAnswer({items:shape(results),maxFile,maxLarge,storage,drive:{connected,max:maxDrive,...(identity.admin?{email:drive?.email??null,folder:drive?.folder_name?{name:drive.folder_name,drive:drive.folder_drive}:null,full:Boolean(drive?.full_access),movable:drive?.movable??0,movable_bytes:drive?.movable_bytes??0}:{})},...extra},params.get('known'));
   }
   if(id&&method==='GET'&&new URL(request.url).searchParams.has('sharing'))
     return sharingInfo(db,identity,id,requireRole(await itemRole(db,identity,id,tokens),'viewer'));
