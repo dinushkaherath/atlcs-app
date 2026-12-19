@@ -39,6 +39,11 @@ export async function serveMediaFile(request,bucket,id,data,missing) {
     'Content-Security-Policy':"default-src 'none'",'X-Content-Type-Options':'nosniff'
   });
   if(data.etag)headers.set('ETag',data.etag);
+  // An unchanged file is answered without its bytes.
+  if(data.etag&&!request.headers.has('range')&&request.headers.get('if-none-match')?.split(',').map(tag=>tag.trim().replace(/^W\//,'')).includes(data.etag.replace(/^W\//,''))){
+    data.body?.cancel?.();
+    return new Response(null,{status:304,headers});
+  }
   if(data.mime==='application/pdf')headers.set('Content-Disposition','inline; filename="attachment.pdf"');
   if(data.mime==='text/plain')headers.set('Content-Disposition','inline; filename="attachment.txt"');
   if (range===false) {
@@ -51,4 +56,23 @@ export async function serveMediaFile(request,bucket,id,data,missing) {
   const body=data.body??(await bucket.get(id,range?{range}:undefined))?.body;
   if(!body)throw new RequestError(missing,404);
   return new Response(body,{status:range?206:200,headers});
+}
+// API responses are not stored, except images a route marks cacheable (thumbnails, Home photos, artwork):
+// those stay in this browser only (`private`, never a shared cache), and only for successful reads without a cookie.
+export function apiCacheControl(request,response,strict=false){
+  const current=response.headers.get('Cache-Control')||'';
+  const cacheable=['GET','HEAD'].includes(request.method)&&response.status===200&&!response.headers.has('Set-Cookie')
+    &&(/max-age=\d+/i.test(current)||/no-cache/i.test(current)&&response.headers.has('ETag'))&&!/no-store/i.test(current);
+  if(/no-store/i.test(current))return strict?'private, no-store':current;
+  return cacheable?current.replace(/\bpublic\b/i,'private'):'private, no-store';
+}
+// A cacheable API answer whose ETag the browser already has goes back without its body.
+export function notModified(request,response){
+  const tag=response.headers.get('ETag'),asked=request.headers.get('if-none-match');
+  if(!tag||!asked||response.status!==200||!['GET','HEAD'].includes(request.method)||request.headers.has('range'))return response;
+  if(!asked.split(',').map(value=>value.trim().replace(/^W\//,'')).includes(tag.replace(/^W\//,'')))return response;
+  response.body?.cancel?.();
+  const headers=new Headers(response.headers);
+  headers.delete('Content-Length');
+  return new Response(null,{status:304,headers});
 }

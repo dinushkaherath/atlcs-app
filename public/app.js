@@ -1060,7 +1060,8 @@ async function checkAnnouncementPopups(){
 }
 window.setTimeout(checkAnnouncementPopups,1000);
 setupDialog?.addEventListener('close',()=>window.setTimeout(checkAnnouncementPopups,300));
-window.setInterval(checkAnnouncementPopups,15000);
+// Focus, visibility and reconnecting check at once; the timer only catches announcements published while the app stays open.
+window.setInterval(checkAnnouncementPopups,60000);
 window.addEventListener('focus',checkAnnouncementPopups);
 window.addEventListener('online',checkAnnouncementPopups);
 document.addEventListener('visibilitychange',checkAnnouncementPopups);

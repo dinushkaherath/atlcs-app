@@ -1,3 +1,4 @@
+import {apiCacheControl,notModified} from './media-files.js';
 export {LibraryLive} from "./library-live.js";
 import {deliverNotificationEmails} from './notification-email.js';
 import {queueOverdueEmails,runTimesheetReminders} from './staff-notifications.js';
@@ -219,8 +220,9 @@ export default {
     const origin=request.headers.get('origin');
     const crossOriginWrite=!['GET','HEAD','OPTIONS'].includes(request.method)&&(request.headers.get('sec-fetch-site')==='cross-site'||(origin&&origin!==new URL(request.url).origin));
     const response=crossOriginWrite?json({error:'Cross-origin writes are not allowed.'},403):await handleRequest(request,env,ctx);
-    const secured=new Response(response.body,response);
-    if(new URL(request.url).pathname.startsWith('/api/')&&!/no-store/i.test(secured.headers.get('Cache-Control')||''))secured.headers.set('Cache-Control','private, no-store');
+    let secured=new Response(response.body,response);
+    if(new URL(request.url).pathname.startsWith('/api/'))secured.headers.set('Cache-Control',apiCacheControl(request,secured));
+    if(new URL(request.url).pathname.startsWith('/api/')&&!/no-store/i.test(secured.headers.get('Cache-Control')))secured=notModified(request,secured);
     const ebook=new URL(request.url).pathname==='/assets/ebooks/himself.pdf'&&secured.headers.get('Content-Type')==='application/pdf';
     secured.headers.set('Permissions-Policy','geolocation=(), payment=()');
     if(new URL(request.url).protocol==='https:')secured.headers.set('Strict-Transport-Security','max-age=31536000');
@@ -306,7 +308,7 @@ async function handleRequest(request,env,ctx) {
       // A response passed through from a Durable Object (the Library's live streams) has immutable headers,
       // so change a copy. The body streams through unchanged.
       response=new Response(response.body,response);
-      if (staffRoute) response.headers.set('Cache-Control','private, no-store');
+      if (staffRoute) response.headers.set('Cache-Control',apiCacheControl(request,response,true));
       if (identity?.cookie) response.headers.append('Set-Cookie',identity.cookie);
     }
     return response;

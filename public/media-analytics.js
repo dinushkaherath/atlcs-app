@@ -31,7 +31,9 @@ export async function flushMediaStats(){
 if(typeof window!=='undefined'){
   window.addEventListener('online',flushMediaStats);
   window.addEventListener('pageshow',flushMediaStats);
-  setInterval(flushMediaStats,30000);
+  // Send what is queued when the app goes to the background; the timer does not run while it is hidden.
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)flushMediaStats();});
+  setInterval(()=>{if(!document.hidden)flushMediaStats();},30000);
 }
 export const playThreshold=duration=>Math.min(10,Number.isFinite(duration)&&duration>0?duration/2:10);
 export function playbackMeasurement(item,source,report=saveMediaStat){

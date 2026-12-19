@@ -76,6 +76,8 @@
   retry.onclick=()=>void retryStartup(true);
   function repairAfterFailure(){
     if(new URL(location.href).searchParams.get(recoveryParam)==='1')return;
+    // The app is reopening for an account change, which cuts its own imports short.
+    try{if(sessionStorage.getItem('atlcs:profile-wait')==='1')return;}catch{}
     void retryStartup(false);
   }
   const timer=setTimeout(()=>show('ACS is taking longer to open.'),5000);

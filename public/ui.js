@@ -186,17 +186,25 @@ function rememberOfflineProfile(profile,previous){
   if(previous?.profile.storageId&&previous.profile.storageId!==profile.storageId)void clearAccountCache(previous.profile.storageId);
   try{
     if(profile.email&&profile.storageId){
-      const {name,email,emoji,storageId,communityApproved,admin,quietHours,staff}=profile;
-      localStorage.setItem(deviceProfileKey,JSON.stringify({profile:{name,email,emoji,storageId,communityApproved:communityApproved||admin,quietHours,staff},expires:accessExpires}));
+      // The whole profile (with access flags) lets the next launch start without waiting for /api/profile.
+      // A prompt still due is not kept, so a stale copy never shows it twice.
+      localStorage.setItem(deviceProfileKey,JSON.stringify({profile:{...profile,communityApproved:profile.communityApproved||profile.admin,keyboardPromptPending:false},expires:accessExpires,full:true}));
     }else localStorage.removeItem(deviceProfileKey);
   }catch{}
 }
-let profile=null,usingOfflineProfile=false;
+let profile=null,usingOfflineProfile=false,startedFromSaved=false;
+const profileWaitKey='atlcs:profile-wait';
 if(typeof window!=='undefined') {
-  let previous;
+  let previous,wait=false;
   try{previous=JSON.parse(localStorage.getItem(deviceProfileKey));}catch{}
+  // After a sign-in, sign-out or account switch, wait for the real profile once, so the previous account never shows.
+  try{wait=sessionStorage.getItem(profileWaitKey)==='1';sessionStorage.removeItem(profileWaitKey);}catch{}
   if(navigator.onLine===false){
     if(previous?.expires>Date.now()){profile=previous.profile;usingOfflineProfile=true;}
+  }
+  else if(!wait&&previous?.full&&previous.expires>Date.now()&&previous.profile?.storageId){
+    // Start with the saved profile; it is checked against /api/profile right after startup.
+    profile=previous.profile;startedFromSaved=true;accessExpires=previous.expires;
   }
   else try{
     profile=await readProfile();
@@ -208,7 +216,7 @@ if(typeof window!=='undefined') {
   let policy,limits;
   try{policy=JSON.parse(localStorage.getItem(storagePrefix(profile)+'chat-attachment-storage'));limits=JSON.parse(localStorage.getItem(storagePrefix(profile)+'chat-attachment-limits'));}catch{}
   configureDeviceStorage(profile?.storageId,policy,usingOfflineProfile?previous?.expires:undefined,limits,usingOfflineProfile);
-  if(!usingOfflineProfile)void saveOfflineProfile(profile);
+  if(!usingOfflineProfile&&!startedFromSaved)void saveOfflineProfile(profile);
 }
 export function positionAvatarPhoto(image,{x,y,zoom}) {
   // Use the same anchor for the cover crop and the extra zoom.
@@ -244,7 +252,7 @@ export const initialProfile=profile;
 export const offlineProfileAtStartup=usingOfflineProfile;
 const prefix=storagePrefix(profile);
 export const deviceAccountId=profile?.email?profile.storageId:null;
-let profileSnapshot=usingOfflineProfile?null:profile;
+let profileSnapshot=usingOfflineProfile||startedFromSaved?null:profile;
 let profileCheck,accountReloading=false;
 const chatDraftPrefix=prefix+'chat-draft:';
 export function readChatDraft(thread) {
@@ -291,6 +299,7 @@ export function signalAccountChange(){
 export function reloadAccount(){
   if(accountReloading)return;
   accountReloading=true;
+  try{sessionStorage.setItem(profileWaitKey,'1');}catch{}
   profileSnapshot=null;
   window.dispatchEvent(new Event('acs-account-scope-changed'));
   const launch=new URL(location.href);
@@ -308,6 +317,13 @@ function verifyScope(timeout){
       return null;
     }
     verifyDeviceStorageAccount();
+    if(startedFromSaved&&before===null){
+      startedFromSaved=false;
+      const access=value=>JSON.stringify([Boolean(value?.admin),Boolean(value?.staff),Boolean(value?.communityApproved||value?.admin),value?.permissions??null,value?.roles??null]);
+      // Menus and tabs were drawn from the saved access; reopen when it changed (rare).
+      if(access(profile)!==access(current)){rememberOfflineProfile(current);reloadAccount();return null;}
+      Object.assign(profile,current);
+    }
     // A save that finished during this check is newer than the requested snapshot.
     if(profileSnapshot===before){
       profileSnapshot=current;
@@ -360,6 +376,8 @@ if(typeof window!=='undefined') {
   window.addEventListener('pageshow',event=>{if(event.persisted)checkVisibleScope();});
   window.addEventListener('storage',event=>{if(event.key===accountChangeKey)reloadAccount();});
   document.addEventListener('visibilitychange',checkVisibleScope);
+  // A launch from the saved profile checks it at once (readProfile waits up to 4 seconds; a failure keeps the saved copy).
+  if(startedFromSaved)queueMicrotask(()=>void verifyScope(8000).catch(error=>{if(error?.status===401)reloadAccount();}));
 }
 export const get=(key,fallback,scope=prefix)=>{try{return JSON.parse(localStorage.getItem(scope+key))??fallback;}catch{return fallback;}};
 export function put(key,value){try{localStorage.setItem(prefix+key,JSON.stringify(value));if(typeof window!=='undefined'&&preferenceKeys.includes(key))window.dispatchEvent(new Event('acs-preference-change'));return true;}catch{return false;}}

@@ -217,7 +217,10 @@ export async function libraryOffline(user,action,id){
 }
 // One part of a large upload: raw bytes, with a longer wait than ordinary requests.
 export const sendUploadPart=(path,body,signal,timeoutMs=180000)=>requestJSON('/api/'+path,{method:'PUT',body,signal,cache:'no-store',headers:accountHeaders(undefined,deviceAccount)},timeoutMs);
-async function cachedData(path,init,cacheName,account){
+// Shared content (catalogs, Home, events) waits this long for the network before showing the copy saved last time;
+// the live answer is still saved for the next visit.
+const quickSaved=800;
+async function cachedData(path,init,cacheName,account,{quick=false}={}){
   const url=new URL('/api/'+path,location.origin);
   const cache=await caches.open(cacheName).catch(()=>null);
   const cacheURL=new URL(url);
@@ -227,6 +230,18 @@ async function cachedData(path,init,cacheName,account){
     const saved=await cache.match(cacheURL.href).catch(()=>null);
     if(saved)return saved.json();
   }
+  // Only this account's own saved copy, while its device data may still be read.
+  if(quick&&cache&&account&&deviceAccount===account&&deviceReadUntil>Date.now()){
+    let timer;
+    const live=liveData(url,init,cache,cacheURL,account).finally(()=>clearTimeout(timer));
+    const saved=Promise.resolve().then(()=>cache.match(cacheURL.href)).then(response=>response?.json()).catch(()=>null);
+    const early=new Promise(resolve=>{timer=setTimeout(async()=>resolve(await saved),quickSaved);});
+    live.catch(()=>{});
+    return Promise.race([live,early.then(data=>data??live)]);
+  }
+  return liveData(url,init,cache,cacheURL,account);
+}
+async function liveData(url,init,cache,cacheURL,account){
   try{
     const data=await requestJSON(url.href,{...init,headers:accountHeaders(init.headers,account),cache:'no-store'},15000);
     if(cache&&(!account||deviceAccount===account)){
@@ -385,9 +400,9 @@ export function api(path,init={}) {
     init={...init,headers:accountHeaders(init.headers,deviceAccount)};
   }
   if(deviceAccount&&method==='GET'&&globalThis.location&&globalThis.caches){
-    if(publicData.test(path)||path==='events?view=filters')return cachedData(path,init,privateDataPrefix+deviceAccount,deviceAccount);
+    if(publicData.test(path)||path==='events?view=filters')return cachedData(path,init,privateDataPrefix+deviceAccount,deviceAccount,{quick:!init.signal});
     if(path.startsWith('events?')&&['published','upcoming','home'].includes(new URLSearchParams(path.slice(7)).get('view'))){
-      return cachedData(path,init,privateDataPrefix+deviceAccount,deviceAccount);
+      return cachedData(path,init,privateDataPrefix+deviceAccount,deviceAccount,{quick:!init.signal});
     }
     if(deviceAccount&&accountData.test(path)){
       if(!/[?&](after|since|anchor)=/.test(path))return cachedData(path,init,privateDataPrefix+deviceAccount,deviceAccount);
