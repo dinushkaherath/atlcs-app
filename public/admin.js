@@ -158,7 +158,7 @@ function bindHomePhotos(form) {
   function render(){
     list.innerHTML=photos.map((photo,index)=>{
       const label=photo.label??(photo.id==='original'?'Original club photo':'Photo '+(index+1));
-      return `<li class="home-photo-draft" data-photo-row="${index}" tabindex="-1"><div class="home-photo-alignment" style="--center-line:${photo.centerLine??50}%"><img src="${esc(photo.src)}" alt=""><span aria-hidden="true"></span></div>
+      return `<li class="home-photo-draft" data-photo-row="${index}" tabindex="-1"><div class="home-photo-alignment" style="--center-line:${photo.centerLine??50}%"><img src="${esc(photo.src)}" alt="" loading="lazy" decoding="async"><span aria-hidden="true"></span></div>
         <div><strong>${esc(label)}</strong><label class="field">Horizontal center line<input type="range" min="0" max="100" step="1" value="${photo.centerLine??50}" data-center-line aria-label="Horizontal center line for ${esc(label)}"><output>${photo.centerLine==null?'Default':photo.centerLine+'%'}</output></label>
         <div class="home-photo-hours">
           <label class="field">Show from<input type="time" data-display-start value="${esc(photo.displayHours?.start??'')}" aria-label="Show ${esc(label)} from"></label>

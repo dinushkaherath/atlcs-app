@@ -106,7 +106,7 @@ async function officePreview(ext,bytes,urls){
     const {slides,pictures}=await office.readPresentation(bytes),links=pictureUrls(pictures);
     article.innerHTML='<ol class="office-slides">'+slides.map((slide,i)=>'<li><section aria-label="Slide '+(i+1)+'"><small>'+(i+1)+'</small>'+
       (slide.title?'<h3>'+esc(slide.title)+'</h3>':'')+(slide.body?'<p>'+esc(slide.body)+'</p>':'')+
-      slide.images.filter(path=>links.get(path)).map(path=>'<img alt="" src="'+links.get(path)+'">').join('')+
+      slide.images.filter(path=>links.get(path)).map(path=>'<img alt="" loading="lazy" decoding="async" src="'+links.get(path)+'">').join('')+
       (slide.notes?'<details><summary>Speaker notes</summary><p>'+esc(slide.notes)+'</p></details>':'')+'</section></li>').join('')+'</ol>';
   }else if(ext==='csv'||ext==='tsv'){
     article.innerHTML=table(office.readCsv(new TextDecoder().decode(bytes.subarray(0,5000000)),ext==='tsv'?'\t':undefined));

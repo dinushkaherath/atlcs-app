@@ -297,7 +297,7 @@ export function createMediaViews(store,player){
     slot.innerHTML=saved.length?'<div class="continue-cards">'+saved.map(([id,r])=>{
       const item=streams.find(i=>i.id===id);
       const remaining=Math.max(0,Math.ceil(r.duration-r.position));
-      return '<a class="collection" href="#play/'+id+'"><div class="continue-image"><img src="'+esc(item.art)+'" alt=""><span>'+time(r.duration)+'</span></div><div class="feature-copy"><h3>'+esc(item.title)+(youtubeId(item.video)?youtubeMark:'')+'</h3><p class="muted">'+(remaining<60?remaining+' sec left':Math.ceil(remaining/60)+' min left')+' · '+time(r.position)+' saved</p></div></a>';
+      return '<a class="collection" href="#play/'+id+'"><div class="continue-image"><img src="'+esc(item.art)+'" alt="" loading="lazy" decoding="async"><span>'+time(r.duration)+'</span></div><div class="feature-copy"><h3>'+esc(item.title)+(youtubeId(item.video)?youtubeMark:'')+'</h3><p class="muted">'+(remaining<60?remaining+' sec left':Math.ceil(remaining/60)+' min left')+' · '+time(r.position)+' saved</p></div></a>';
     }).join('')+'</div>':empty('Start a video or audio recording and it will appear here.',linkButton('Explore media','#media','primary','play'));
   }
   function renderPlay(view,after,item) {

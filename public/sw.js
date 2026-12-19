@@ -11,10 +11,16 @@ async function fillAccountFiles(cache){
   const missing=(await Promise.all(paths.map(async path=>(await cache.match(path))?null:path))).filter(Boolean);
   await cache.addAll(missing.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
 }
-async function signedIn(){
-  const res=await fetch(new URL('/api/auth/status',self.location.href),{cache:'no-store'});
-  if(!res.ok)return false;
-  return (await res.json()).signedIn===true;
+// Opening a chapter or song index reads several account files at once: share one sign-in check,
+// and keep a signed-in answer for 30 seconds (a signed-out answer is never kept).
+let signedInCheck,signedInUntil=0;
+function signedIn(){
+  if(Date.now()<signedInUntil)return Promise.resolve(true);
+  signedInCheck??=fetch(new URL('/api/auth/status',self.location.href),{cache:'no-store'})
+    .then(async res=>res.ok&&(await res.json()).signedIn===true)
+    .then(value=>{if(value)signedInUntil=Date.now()+30000;return value;})
+    .finally(()=>{signedInCheck=null;});
+  return signedInCheck;
 }
 async function allowedCachedAsset(event){
   try{return await signedIn();}catch{

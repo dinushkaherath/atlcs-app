@@ -310,27 +310,31 @@ export async function directMessageRoute(request,env,ctx,identity,id,action) {
     if(before!==null&&after!==null)throw new RequestError('Choose one page cursor.');
     const window=after!==null?'AND m.id>?':before!==null?'AND m.id<?':'';
     const direction=after!==null?'ASC':'DESC';
-    const {results}=await db.prepare(`SELECT ${messageColumns} FROM ${messageTable}
+    let updates=[],revision=thread.message_revision;
+    const {sql,params}=pinGuard();
+    // The page, the other person, changed messages and the pin are independent reads: one round trip.
+    const [{results},peer,changed,{pins},canPin]=await Promise.all([
+      db.prepare(`SELECT ${messageColumns} FROM ${messageTable}
       WHERE m.conversation_id=? ${window} ORDER BY m.id ${direction} LIMIT ?`)
-      .bind(user,user,user,user,id,...(window?[after??before]:[]),pageSize+1).all();
-    const nextBefore=page(results,'id');
-    const peer=await db.prepare(`SELECT ${peerName} AS name,${peerAvatarColumns},
+      .bind(user,user,user,user,id,...(window?[after??before]:[]),pageSize+1).all(),
+      db.prepare(`SELECT ${peerName} AS name,${peerAvatarColumns},
       EXISTS(SELECT 1 FROM direct_message_blocks WHERE blocker=? AND blocked=?) AS blocked,
       (SELECT MAX(m.id) FROM direct_messages m WHERE m.conversation_id=? AND m.sender_id=? AND m.read_at IS NULL AND m.deleted_at IS NULL) AS newest_unread
       FROM accounts a LEFT JOIN profiles p USING(user_id) LEFT JOIN profile_avatars av USING(user_id)
-      WHERE a.user_id=?`).bind(user,thread.peer,id,thread.peer,thread.peer).first();
+      WHERE a.user_id=?`).bind(user,thread.peer,id,thread.peer,thread.peer).first(),
+      since!==null&&since<revision?db.prepare(`SELECT ${messageColumns} FROM ${messageTable}
+        WHERE m.conversation_id=? AND m.revision>0 AND m.revision>? AND m.revision<=? ORDER BY m.revision LIMIT ?`)
+        .bind(user,user,user,user,id,since,revision,pageSize+1).all():null,
+      listChatPins(db,'direct',id,1),
+      db.prepare(`SELECT 1 WHERE ${sql}`).bind(...params).first()
+    ]);
+    const nextBefore=page(results,'id');
     if (!peer) throw missing();
     if(after===null)results.reverse();
-    let updates=[],revision=thread.message_revision;
-    if(since!==null&&since<revision){
-      const changed=await db.prepare(`SELECT ${messageColumns} FROM ${messageTable}
-        WHERE m.conversation_id=? AND m.revision>0 AND m.revision>? AND m.revision<=? ORDER BY m.revision LIMIT ?`)
-        .bind(user,user,user,user,id,since,revision,pageSize+1).all();
+    if(changed){
       if(page(changed.results,'revision')!==null)revision=changed.results.at(-1).revision;
       updates=changed.results.map(presentMessage);
     }
-    const {sql,params}=pinGuard();
-    const [{pins},canPin]=await Promise.all([listChatPins(db,'direct',id,1),db.prepare(`SELECT 1 WHERE ${sql}`).bind(...params).first()]);
     return json({peer:{name:peer.name,...peerAvatar(id,peer),blocked:Boolean(peer.blocked),unread:peer.newest_unread!==null,newestUnread:peer.newest_unread,
       notificationsMuted:Boolean(thread.notifications_muted)},
       mentionChoices:publicMentions(mentionChoices([{id:thread.peer,name:peer.name}])),

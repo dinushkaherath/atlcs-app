@@ -54,7 +54,7 @@ export async function session(request,env,guestOnly=false) {
         communityApproved:actualRoles.includes('administrator')||Boolean(account.community_approved),tokenHash};
     }
   }
-  const key=await crypto.subtle.importKey('raw',encoder.encode(env.ACS_SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const key=await guestKey(env.ACS_SESSION_SECRET);
   const sign=async value=>encode64(await crypto.subtle.sign('HMAC',key,encoder.encode(value)));
   const cookie=cookieHeader.match(/(?:^|;\s*)acs_session=([^;]+)/)?.[1]??'';
   const [userId,signature]=cookie.split('.');
@@ -65,6 +65,15 @@ export async function session(request,env,guestOnly=false) {
   const id=crypto.randomUUID();
   const secure=new URL(request.url).protocol==='https:'?'; Secure':'';
   return {userId:id,cookie:'acs_session='+id+'.'+await sign(id)+'; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000'+secure};
+}
+// The guest signing key is imported once per Worker instance and per secret.
+const guestKeys=new Map();
+function guestKey(secret){
+  if(!guestKeys.has(secret)){
+    guestKeys.clear();
+    guestKeys.set(secret,crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']).catch(error=>{guestKeys.delete(secret);throw error;}));
+  }
+  return guestKeys.get(secret);
 }
 export const accountLifetime=30*24*60*60;
 export function accountCookie(request,value,maxAge) {

@@ -204,7 +204,15 @@ export default {
     ])]);
     if(hourBoundary)tasks.push(['orphaned Glimmer views',()=>pruneOrphanViews(env.DB)]);
     if(env.SONGBASE_BUCKET)tasks.push(['Songbase catalog sync',()=>syncSongbaseBackend(env,now)]);
-    const outcomes=await Promise.allSettled(tasks.map(async ([,run])=>run()));
+    // Time-sensitive work runs together; housekeeping follows three at a time, so a tick does not
+    // hand D1 twenty jobs at once while people are using the app.
+    const urgent=new Set(['scheduled releases','event reminders','push retries','Home YouTube live','timesheet reminders','personal reminders']);
+    const outcomes=new Array(tasks.length);
+    const settle=index=>Promise.resolve().then(()=>tasks[index][1]()).then(value=>{outcomes[index]={status:'fulfilled',value};},reason=>{outcomes[index]={status:'rejected',reason};});
+    const order=tasks.map((task,index)=>index);
+    await Promise.all(order.filter(index=>urgent.has(tasks[index][0])).map(settle));
+    const rest=order.filter(index=>!urgent.has(tasks[index][0]));
+    await Promise.all(Array.from({length:3},async()=>{while(rest.length)await settle(rest.shift());}));
     await deliverNotificationEmails(env,now);
     outcomes.forEach((result,i)=>{
       if(result.status!=='rejected')return;
