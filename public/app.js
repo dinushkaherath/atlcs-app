@@ -12,7 +12,7 @@ import {youtubeId} from './youtube.js';
 import {createCatalog,glimmerAuthorOrder,glimmerPlayback,glimmerPlaybackWithAuthor,updateGlimmerLinks} from './features/catalog.js';
 import {createMediaViews} from './features/media.js';
 import {collectionLink} from './features/components.js';
-import {startUsage,trackPage} from './app-usage.js';
+import {recordLaunch,startUsage,trackPage} from './app-usage.js';
 import {pages,navigation,primaryTab,itemDirection,focusDirectionalItem} from './features/navigation.js';
 import {renderRoute,isCommunityPage,renderCommunityGate,staffSectionLabel} from './features/routes.js';
 import {startOfflineLibrary} from './features/offline-library.js';
@@ -613,6 +613,11 @@ async function navigate({destination,replaceHistory=false,focus=false,autoplay=f
     const reveal=()=>{if(panel===view)releaseRouteCover();};
     if(rendering)Promise.resolve(rendering).then(reveal,reveal);
     else reveal();
+  }
+  {
+    // The first page drawn after opening the app is its launch time.
+    const drawn=()=>requestAnimationFrame(recordLaunch);
+    Promise.resolve(rendering).then(drawn,drawn);
   }
   if(!restoringGrid)restorePageScroll(view,position);
   if(previousPanel&&resultPhrase&&!rendering)view.dispatchEvent(new CustomEvent('searchphrase',{detail:resultPhrase}));

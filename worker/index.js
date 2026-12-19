@@ -44,7 +44,7 @@ import { preferenceRoute } from './preferences.js';
 import { inboxVisibilityTimes,notificationSettingsRoute,visibleInboxFilter } from './notification-settings.js';
 import {mediaDocuments} from './media-documents.js';
 import { transcriptRoute } from './transcripts.js';
-import { manageHomePhotos,publicHomePhotos } from './home-photos.js';
+import { homePhotoDisplay,manageHomePhotos,publicHomePhotos } from './home-photos.js';
 import { manageHomeScripture,publicHomeScripture } from './home-scripture.js';
 import { manageMoreResources,publicMoreResources } from './more-resources.js';
 import { importReadingSchedule,publicReadingSchedule,publicReadingPlans } from './reading-schedule.js';
@@ -130,6 +130,7 @@ async function route(request,env,ctx,identity) {
   if(handle==='albums')return (await import('./shared-albums.js')).sharedAlbums(request,env,ctx,identity);
   if(handle==='asset-contributions')return contributeAsset(request,env,identity,id);
   if (handle==='admin'&&id==='home-photos'&&!action) return manageHomePhotos(request,env,identity,ctx);
+  if (handle==='admin'&&id==='home-photos'&&action) return homePhotoDisplay(request,env,identity,action);
   if (handle==='admin'&&id==='more-resources'&&!action) return manageMoreResources(request,env.DB,identity);
   if(handle==='admin'&&id==='home-scripture'&&!action)return manageHomeScripture(request,env.DB,identity,bibleAsset);
   if(handle==='account-content'&&id&&!action)return accountContent(request,env.DB,identity,id,bibleAsset,ctx);

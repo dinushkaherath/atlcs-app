@@ -111,11 +111,18 @@ function wireWelcomePhotos(root){
   const resize=new ResizeObserver(align);
   resize.observe(welcome);
   watchImage();
+  // Uploaded photos come in screen-sized copies (1280 or 2560 px wide); the viewer opens the original.
+  function fitted(src){
+    if(!src.startsWith('/api/home-photos/'))return src;
+    const pixels=Math.max(welcome.clientWidth,320)*Math.min(devicePixelRatio||1,3);
+    return src+'?w='+(pixels>1280?2560:1280);
+  }
   function loadFull(src,priority='auto'){
     const full=image.cloneNode(false);
     full.removeAttribute('src');
     full.fetchPriority=priority;
-    full.src=src;
+    full.dataset.photo=src;
+    full.src=fitted(src);
     return {src,full,ready:full.decode().then(()=>full,()=>null)};
   }
   function preloadNext(){
@@ -159,10 +166,10 @@ function wireWelcomePhotos(root){
     if(full){
       image.replaceWith(full);
       image=full;
-      centerLine=full.getAttribute('src')===photo.src?photo.centerLine:null;
+      centerLine=full.dataset.photo===photo.src?photo.centerLine:null;
       watchImage();
       opener.disabled=false;
-      if(!preview&&full.getAttribute('src')===photo.src){
+      if(!preview&&full.dataset.photo===photo.src){
         try{
           savedPreviews[photo.src]=homePhotoPreview(full);
           localStorage.setItem(previewKey,JSON.stringify(savedPreviews));
@@ -226,7 +233,7 @@ function wireWelcomePhotos(root){
       setControlsVisible(true);
       return;
     }
-    viewer.open(image.currentSrc||image.src,opener);
+    viewer.open(image.dataset.photo&&displayedPhoto?.src===image.dataset.photo?image.dataset.photo:image.currentSrc||image.src,opener);
     syncRotation();
   };
   document.addEventListener('click',event=>{

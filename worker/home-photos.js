@@ -14,6 +14,11 @@ const maxUploadBytes=30*1024*1024;
 const imageTypes=new Set(['image/jpeg','image/png','image/webp']);
 const allowedModes=['single','carousel'];
 const notFound=()=>new RequestError('Home photo not found.',404);
+// Screen-sized copies (JPEG) made by a media manager's browser from the original; Home asks for one
+// with ?w= and falls back to the original. Viewers and downloads use the original.
+export const displayWidths=[1280,2560];
+const displayKey=(id,width)=>`home-display-${id}-${width}`;
+const maxDisplayBytes=3*1024*1024;
 const clockTime=/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 async function settings(db){
@@ -36,6 +41,12 @@ export async function publicHomePhotos(request,{DB:db,MEDIA_BUCKET:bucket},id) {
   if(!image)throw notFound();
   const {mime,image_base64,object_key}=image;
   const head=request.method==='HEAD';
+  const width=Number(new URL(request.url).searchParams.get('w'));
+  if(object_key&&!head&&displayWidths.includes(width)){
+    const copy=await bucket?.get(displayKey(id,width));
+    if(copy)return new Response(copy.body,{headers:{'Content-Type':'image/jpeg','Content-Length':String(copy.size),
+      'Cache-Control':'public, max-age=300','Content-Security-Policy':"default-src 'none'",'X-Content-Type-Options':'nosniff'}});
+  }
   let bytes=null,size;
   if(object_key){
     const object=await (head?bucket?.head(object_key):bucket?.get(object_key));
@@ -184,8 +195,11 @@ export async function manageHomePhotos(request,env,identity,ctx) {
     }
     const [result,deletions]=await db.batch([
       update,
+      // Removed photos take their screen-sized copies with them.
       db.prepare(`INSERT OR IGNORE INTO pending_media_deletions SELECT object_key FROM home_photos
-        WHERE object_key IS NOT NULL AND ${removed}`).bind(...ids,next),
+        WHERE object_key IS NOT NULL AND ${removed}
+        ${displayWidths.map(width=>`UNION ALL SELECT 'home-display-'||id||'-${width}' FROM home_photos WHERE object_key IS NOT NULL AND ${removed}`).join(' ')}`)
+        .bind(...ids,next,...displayWidths.flatMap(()=>[...ids,next])),
       db.prepare(`DELETE FROM home_photos WHERE ${removed}`).bind(...ids,next),
       ...writes,
       // The existing retention trigger also runs for legacy inline images.
@@ -209,4 +223,30 @@ export async function manageHomePhotos(request,env,identity,ctx) {
     throw error;
   }
   return json(await settings(db));
+}
+
+// GET: which screen-sized copies a photo still needs. PUT ?width=1280|2560: store one (JPEG).
+export async function homePhotoDisplay(request,{DB:db,MEDIA_BUCKET:bucket},identity,id){
+  requireManagement(identity,'media');
+  if(!groupId.test(id))throw notFound();
+  const photo=await db.prepare('SELECT object_key FROM home_photos WHERE id=? AND object_key IS NOT NULL').bind(id).first();
+  if(!photo||!bucket)throw notFound();
+  if(request.method==='GET'){
+    const present=await Promise.all(displayWidths.map(width=>bucket.head(displayKey(id,width))));
+    return json({missing:displayWidths.filter((width,index)=>!present[index])});
+  }
+  if(request.method!=='PUT')throw new RequestError('Invalid method.',405);
+  const width=Number(new URL(request.url).searchParams.get('width'));
+  if(!displayWidths.includes(width))throw new RequestError('Choose a display width.');
+  if(Number(request.headers.get('content-length'))>maxDisplayBytes)throw new RequestError('This copy is too large.',413);
+  const bytes=new Uint8Array(await request.arrayBuffer());
+  if(!bytes.length||bytes.length>maxDisplayBytes)throw new RequestError('This copy is too large.',413);
+  if(bytes[0]!==0xff||bytes[1]!==0xd8||bytes[2]!==0xff)throw new RequestError('Send a JPEG copy.');
+  await bucket.put(displayKey(id,width),bytes,{httpMetadata:{contentType:'image/jpeg'}});
+  // A photo removed while its copy was uploading leaves nothing behind.
+  if(!await db.prepare('SELECT 1 FROM home_photos WHERE id=?').bind(id).first()){
+    await bucket.delete(displayKey(id,width));
+    throw notFound();
+  }
+  return json({ok:true});
 }

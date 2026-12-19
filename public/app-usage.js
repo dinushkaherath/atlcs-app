@@ -37,6 +37,23 @@ export function trackUsage(page,action='visit'){
   }catch{/* Storage can be disabled by the browser. */}
 }
 
+// Time from opening the app to its first page, sent with the usage queue (no page, browser or account).
+// Launches that started in the background are left out: their time measures nothing.
+let launchHidden=typeof document!=='undefined'&&document.visibilityState!=='visible',launchRecorded=false;
+if(typeof document!=='undefined')document.addEventListener('visibilitychange',()=>{if(document.hidden)launchHidden=true;},{once:true});
+export function recordLaunch(){
+  if(launchRecorded||launchHidden||typeof performance==='undefined')return;
+  launchRecorded=true;
+  const launch=Math.round(performance.now());
+  if(launch>120000)return;
+  try{
+    const id=crypto.randomUUID(),time=Date.now();
+    const kind=navigator.serviceWorker?.controller?'cached':'first';
+    localStorage.setItem(prefix+time+'-'+id,JSON.stringify({id,time,launch,kind}));
+    schedule(backoff||1200);
+  }catch{/* Storage can be disabled by the browser. */}
+}
+
 let resetLinks=()=>{};
 let pendingPage;
 export function trackPage(page,part){

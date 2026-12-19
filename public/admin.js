@@ -174,6 +174,7 @@ function bindHomePhotos(form) {
   function useSettings(settings){
     releasePreviews();
     ({photos,revision}=settings);
+    void fillHomeDisplayCopies(settings.photos);
     mode.value=settings.mode;
     render();
     changes.saved();
@@ -1581,4 +1582,30 @@ async function captureRecordingThumbnail(source){
     if(seek>0)await wait('seeked',()=>{video.currentTime=seek;});else if(video.readyState<2)await wait('loadeddata',()=>{});
     if(!video.videoWidth||!video.videoHeight)return null;const canvas=document.createElement('canvas');const scale=Math.min(1,480/Math.max(video.videoWidth,video.videoHeight));canvas.width=Math.max(1,Math.round(video.videoWidth*scale));canvas.height=Math.max(1,Math.round(video.videoHeight*scale));canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);const data=canvas.toDataURL('image/jpeg',.7);return data.length<=180000?data:null;
   }finally{video.removeAttribute('src');video.load();if(object)URL.revokeObjectURL(url);}
+}
+// Home shows 1280 or 2560 px copies instead of multi-megabyte originals. A media manager's browser
+// makes any that are missing, one photo at a time, from the original it downloads once.
+const fillingHomeCopies=new Set();
+async function fillHomeDisplayCopies(list){
+  for(const photo of list??[]){
+    if(!photo.src?.startsWith('/api/home-photos/')||fillingHomeCopies.has(photo.id))continue;
+    fillingHomeCopies.add(photo.id);
+    try{
+      const {missing}=await requestJSON('/api/admin/home-photos/'+encodeURIComponent(photo.id));
+      if(!missing?.length)continue;
+      const original=await fetch(photo.src,{credentials:'same-origin'});
+      if(!original.ok)continue;
+      const bitmap=await createImageBitmap(await original.blob());
+      for(const width of missing){
+        const scale=Math.min(1,width/bitmap.width),canvas=document.createElement('canvas');
+        canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
+        canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+        const blob=await new Promise(done=>canvas.toBlob(done,'image/jpeg',0.85));
+        if(blob)await fetch('/api/admin/home-photos/'+encodeURIComponent(photo.id)+'?width='+width,
+          {method:'PUT',body:blob,headers:{'Content-Type':'image/jpeg'},credentials:'same-origin'});
+      }
+      bitmap.close?.();
+    }catch{/* Home keeps showing the original until a later visit fills the copy. */}
+    finally{fillingHomeCopies.delete(photo.id);}
+  }
 }
