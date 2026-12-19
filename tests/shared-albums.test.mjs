@@ -75,14 +75,28 @@ test('staff create albums and only people given access can upload', async()=>{
   const thumb=await call('member','/'+id+'/items/'+item.id+'?size=thumb');
   assert.equal((await thumb.arrayBuffer()).byteLength,500);
   assert.equal((await call('member','/'+id+'/items/'+item.id+'/thumb','PUT',jpeg(500,1),{'content-type':'image/jpeg'})).status,403);
+  // Without a display copy the display address serves the original; the uploader can add one, viewers cannot.
+  assert.equal((await (await call('member','/'+id+'/items/'+item.id+'?size=display')).arrayBuffer()).byteLength,2048);
+  assert.equal((await call('member','/'+id+'/items/'+item.id+'/display','PUT',jpeg(900,1),{'content-type':'image/jpeg'})).status,403);
+  await expect(call('otherStaff','/'+id+'/items/'+item.id+'/display','PUT',jpeg(900,1),{'content-type':'image/jpeg'}));
+  const shown=await call('member','/'+id+'/items/'+item.id+'?size=display');
+  assert.equal(shown.headers.get('content-type'),'image/jpeg');
+  assert.equal((await shown.arrayBuffer()).byteLength,900);
+  assert.equal((await expect(call('member','/'+id+'/items/'+item.id+'?info=1'))).item.display,true);
+  // Replacing it queues the old copy for deletion.
+  const firstDisplay=db.prepare('SELECT display_key FROM shared_album_items WHERE id=?').get(item.id).display_key;
+  await expect(call('otherStaff','/'+id+'/items/'+item.id+'/display','PUT',jpeg(800,1),{'content-type':'image/jpeg'}));
+  await settle();await drainMediaDeletions(env);
+  assert.equal(objects.has(firstDisplay),false);
   // Viewers cannot remove other people's uploads; the uploader can, and the stored objects are queued for deletion.
   assert.equal((await call('member','/'+id+'/items/'+item.id,'DELETE')).status,403);
-  const keys=db.prepare('SELECT object_key,thumb_key FROM shared_album_items WHERE id=?').get(item.id);
+  const keys=db.prepare('SELECT object_key,thumb_key,display_key FROM shared_album_items WHERE id=?').get(item.id);
   await expect(call('otherStaff','/'+id+'/items/'+item.id,'DELETE'));
   await settle();
   await drainMediaDeletions(env);
   assert.equal(objects.has(keys.object_key),false);
   assert.equal(objects.has(keys.thumb_key),false);
+  assert.equal(objects.has(keys.display_key),false);
 });
 
 test('community albums, managers, revisions and album deletion', async()=>{

@@ -22,7 +22,7 @@ const unattachedObject=`
   AND NOT EXISTS (SELECT 1 FROM media_collection_artwork WHERE
     image_id=candidate.id OR instr(artwork,candidate.id)>0)`;
 const pendingObjectSafe=`NOT EXISTS (SELECT 1 FROM asset_library WHERE object_key=candidate.id)
-AND NOT EXISTS (SELECT 1 FROM shared_album_items WHERE object_key=candidate.id OR thumb_key=candidate.id) AND NOT EXISTS (
+AND NOT EXISTS (SELECT 1 FROM shared_album_items WHERE object_key=candidate.id OR thumb_key=candidate.id OR display_key=candidate.id) AND NOT EXISTS (
   SELECT 1 FROM community_reels WHERE id=candidate.id
 )
 AND NOT EXISTS (

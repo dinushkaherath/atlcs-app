@@ -9,6 +9,10 @@ const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwipeDrag,onSwipe,onDismissDrag,onDismiss,onSwipeUp,onTap}={}){
   let natural={width:width||0,height:height||0},fit={x:0,y:0,w:0,h:0},box={w:0,h:0};
   let scale=1,tx=0,ty=0,maxScale=4,frameId=0,inertia=0;
+  // The layer is laid out at fit size × base and scaled by scale/base. While a gesture runs only the transform
+  // changes (smooth); once it rests, base catches up with scale, so the browser draws the picture again at the
+  // size it is shown instead of enlarging the bitmap it drew at fit size (which looked blurry when zoomed).
+  let base=1,sharpTimer=0;
   const pointers=new Map();
   let gesture=null,lastTap=null,tapTimer=0,wheelSwipe=0,wheelTimer=0,safariStart=null;
 
@@ -21,7 +25,8 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
     fit={x:(box.w-w)/2,y:(box.h-h)/2,w,h};
     // At least 2×, up to twice the original's own pixels, never past 12×.
     maxScale=Math.max(2,Math.min(12,natural.width*2/w));
-    layer.style.left=fit.x+'px';layer.style.top=fit.y+'px';layer.style.width=w+'px';layer.style.height=h+'px';
+    layer.style.left=fit.x+'px';layer.style.top=fit.y+'px';
+    base=Math.min(base,sharpest());layout();
     return true;
   }
   // The allowed translation: centered while smaller than the frame, edge to edge when larger.
@@ -34,12 +39,28 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
   const clampTo=(value,[low,high])=>Math.min(high,Math.max(low,value));
   // Past the edge, a drag moves a third as far, like a rubber band.
   const rubber=(value,[low,high])=>value<low?low-(low-value)/3:value>high?high+(value-high)/3:value;
+  // Past the original's own pixels a larger layout adds no detail, only memory.
+  const sharpest=()=>Math.max(1,natural.width/(fit.w*(devicePixelRatio||1)));
+  function layout(){
+    layer.style.width=fit.w*base+'px';layer.style.height=fit.h*base+'px';
+    layer.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale/base+')';
+  }
   function paint(animate=false){
     if(!zoomable)return;
     layer.classList.toggle('zoom-animate',animate&&!reduced());
-    layer.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale+')';
+    layout();
     frame.classList.toggle('is-zoomed',scale>1.01);
     onChange?.(scale,maxScale);
+    clearTimeout(sharpTimer);
+    sharpTimer=setTimeout(sharpen,animate?320:160);
+  }
+  function sharpen(){
+    if(!fit.w||gesture&&gesture.kind!=='press'||inertia||safariStart){if(fit.w)sharpTimer=setTimeout(sharpen,160);return;}
+    const next=Math.min(scale,sharpest());
+    if(Math.abs(next-base)<.01)return;
+    base=next;
+    layer.classList.remove('zoom-animate');
+    layout();
   }
   function settle(animate=true){
     scale=Math.min(maxScale,Math.max(1,scale));
@@ -208,6 +229,8 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
     zoomOut(){if(measure())zoomAt(scale/1.6,center().x,center().y,{animate:true});},
     pan(dx,dy){if(scale<=1.01)return false;const {x,y}=bounds();tx=clampTo(tx+dx,x);ty=clampTo(ty+dy,y);paint(true);return true;},
     get zoomed(){return scale>1.01;},
-    destroy(){resize.disconnect();stopInertia();clearTimeout(tapTimer);clearTimeout(wheelTimer);}
+    // CSS pixels across the picture at fit size, for working out how much detail the current zoom shows.
+    get fitWidth(){return fit.w;},
+    destroy(){resize.disconnect();stopInertia();clearTimeout(sharpTimer);clearTimeout(tapTimer);clearTimeout(wheelTimer);}
   };
 }

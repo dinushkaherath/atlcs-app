@@ -15,7 +15,7 @@ import {drainMediaDeletions} from './media-cleanup.js';
 const MiB=1048576;
 export const maxSimple=90*MiB;
 export const maxLarge=2*1024*MiB;
-const minPart=16*MiB,day=86400000,pageSize=60,maxThumb=600*1024,maxMembers=500;
+const minPart=16*MiB,day=86400000,pageSize=60,maxThumb=600*1024,maxDisplay=6*MiB,maxMembers=500;
 const rank={viewer:1,contributor:2,manager:3,owner:4};
 const roles=['viewer','contributor','manager'];
 export const albumTypes=['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/quicktime','video/webm'];
@@ -23,6 +23,7 @@ const uuid=/^[a-f0-9-]{36}$/;
 const missing=()=>{throw new RequestError('Album not found.',404);};
 const objectKey=id=>'album-'+id;
 const thumbKey=id=>'album-thumb-'+id+'-'+crypto.randomUUID().slice(0,8);
+const displayKey=id=>'album-display-'+id+'-'+crypto.randomUUID().slice(0,8);
 
 function requireRole(access,role,message){
   if(rank[access.role]<rank[role])throw new RequestError(message,403);
@@ -89,10 +90,10 @@ async function people(db,id,includeViewers){
 }
 
 const itemColumns=`i.id,i.name,i.caption,i.mime,i.size,i.width,i.height,i.taken_at,i.created_at,i.uploader_id,i.duration,i.camera,
-  i.thumb_key IS NOT NULL AS thumb,coalesce(p.name,'') AS uploader`;
+  i.thumb_key IS NOT NULL AS thumb,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader`;
 const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.caption,mime:row.mime,size:row.size,
   width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
-  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId});
+  uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId});
 
 // Items by when they were added, or by when they were taken (the photo's own date, or when it was added if it has none).
 const sortOrders={
@@ -387,6 +388,12 @@ async function itemRoute(request,env,ctx,identity,access,itemId,action){
       const row=await db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id WHERE i.id=?`).bind(item.id).first();
       return json({item:itemShape(row,identity,manager)});
     }
+    // The display copy, when there is one; otherwise the original below.
+    if(params.get('size')==='display'&&item.display_key){
+      const object=await bucket?.get(item.display_key);
+      if(object)return new Response(request.method==='HEAD'?null:object.body,{headers:{'Content-Type':'image/jpeg','ETag':object.httpEtag,
+        'Cache-Control':'private, max-age=604800','Content-Security-Policy':"default-src 'none'",'X-Content-Type-Options':'nosniff'}});
+    }
     if(params.get('size')==='thumb'){
       const key=item.thumb_key??(item.mime.startsWith('image/')?item.object_key:null);
       const object=key&&await bucket?.get(key);
@@ -400,18 +407,21 @@ async function itemRoute(request,env,ctx,identity,access,itemId,action){
     if(params.get('download')==='1')response.headers.set('Content-Disposition',contentDisposition(item.name,item.mime));
     return response;
   }
-  if(request.method==='PUT'&&action==='thumb'){
-    if(!mine&&!manager)throw new RequestError('Only the person who added this can change its preview.',403);
-    if(request.headers.get('sec-fetch-site')==='cross-site')throw new RequestError('Choose a preview.');
+  // The small preview and the display copy are both JPEGs made on the uploader's (or a manager's) device.
+  if(request.method==='PUT'&&(action==='thumb'||action==='display')){
+    const display=action==='display',limit=display?maxDisplay:maxThumb,label=display?'display copy':'preview';
+    if(!mine&&!manager)throw new RequestError('Only the person who added this can change its '+label+'.',403);
+    if(display&&!item.mime.startsWith('image/'))throw new RequestError('Only photos have a display copy.');
+    if(request.headers.get('sec-fetch-site')==='cross-site')throw new RequestError('Choose a '+label+'.');
     const size=Number(request.headers.get('content-length'));
-    if(!Number.isSafeInteger(size)||size<1||size>maxThumb)throw new RequestError('The preview is too large.',413);
+    if(!Number.isSafeInteger(size)||size<1||size>limit)throw new RequestError('The '+label+' is too large.',413);
     const bytes=await request.arrayBuffer();
-    if(bytes.byteLength>maxThumb)throw new RequestError('The preview is too large.',413);
-    await validateMediaHeader(new File([bytes],'preview.jpg',{type:'image/jpeg'}));
-    const key=thumbKey(item.id);
+    if(bytes.byteLength>limit)throw new RequestError('The '+label+' is too large.',413);
+    await validateMediaHeader(new File([bytes],label+'.jpg',{type:'image/jpeg'}));
+    const key=display?displayKey(item.id):thumbKey(item.id);
     await bucket.put(key,bytes,{httpMetadata:{contentType:'image/jpeg'}});
     try{
-      const result=await db.prepare('UPDATE shared_album_items SET thumb_key=? WHERE id=?').bind(key,item.id).run();
+      const result=await db.prepare(`UPDATE shared_album_items SET ${display?'display_key':'thumb_key'}=? WHERE id=?`).bind(key,item.id).run();
       if(!result.meta.changes)throw new RequestError('Photo not found.',404);
     }catch(error){await bucket.delete(key).catch(()=>{});throw error;}
     ctx?.waitUntil?.(drainMediaDeletions(env));
@@ -446,7 +456,7 @@ async function removeMany(request,env,ctx,identity,access){
   return json({removed:result[1].meta.changes});
 }
 
-// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb]]|/uploads[/<upload>[/complete]]]]
+// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb|/display]]|/uploads[/<upload>[/complete]]]]
 export async function sharedAlbums(request,env,ctx,identity){
   const [, , ,id,section,sub,action]=new URL(request.url).pathname.split('/');
   const db=env.DB,method=request.method;

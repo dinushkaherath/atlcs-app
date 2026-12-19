@@ -141,7 +141,8 @@ def run(engine):
           v.screenshot(path=OUT/('viewer-photo-%s-%d.png'%(engine,width)))
           # Zoom: the keyboard and a double click zoom in, Escape first returns to fit, then closes.
           layer=viewer.locator('[data-layer]')
-          scale=lambda:v.evaluate("()=>{const t=getComputedStyle(document.querySelector('dialog.album-viewer [data-layer]')).transform;return t==='none'?1:new DOMMatrix(t).a}")
+          # The zoom shown: the layer's transform holds only part of it once the zoom rests (the rest is its laid-out size).
+          scale=lambda:v.evaluate("()=>parseFloat(document.querySelector('dialog.album-viewer [data-zoom-reset]').textContent)/100")
           expect(viewer.locator('.album-viewer-full')).to_have_class(re.compile('is-ready'),timeout=15000)
           v.keyboard.press('+');v.wait_for_timeout(400);assert scale()>1.4,scale()
           expect(viewer.locator('.album-zoom-frame')).to_have_class(re.compile('is-zoomed'))

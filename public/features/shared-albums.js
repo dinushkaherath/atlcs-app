@@ -1,7 +1,7 @@
 import {api,sendUploadPart} from '../api.js';
 import {esc,heading,empty,linkButton,icon,iconButton,notice,confirmAction,showDialog,openShareLink,addFieldClear,initialProfile,get,put} from '../ui.js';
 import {jsonRequest,protectInput,protectDialog} from './forms.js';
-import {openAlbumViewer,sizeLabel,durationLabel,dayFormat} from './album-viewer.js';
+import {openAlbumViewer,sizeLabel,durationLabel,dayFormat,displayCopy,wantsDisplay} from './album-viewer.js';
 import {photoLibrary,fetchFile,canShareFiles,shareFiles,shareLimit} from './save-to-photos.js';
 import {cancelUploads,follow,startUpload} from './uploads.js';
 
@@ -124,7 +124,8 @@ function createAlbum(view,opener){
   view.append(dialog);showDialog(dialog);form.elements.title.focus();
 }
 
-// Previews: a 480-pixel JPEG of a photo, or of a video's first moments. Failure only means no preview.
+// Previews: a 480-pixel JPEG of a photo, or of a video's first moments, and for large photos the display copy.
+// Failure only means no preview.
 async function makePreview(file){
   const max=480,canvas=document.createElement('canvas');
   const draw=(source,width,height)=>{
@@ -132,10 +133,12 @@ async function makePreview(file){
     canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
     canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
   };
-  let width,height,duration=null;
+  let width,height,duration=null,display=null;
   if(file.type.startsWith('image/')){
     const bitmap=await createImageBitmap(file,{imageOrientation:'from-image'});
-    width=bitmap.width;height=bitmap.height;draw(bitmap,width,height);bitmap.close?.();
+    width=bitmap.width;height=bitmap.height;draw(bitmap,width,height);
+    if(wantsDisplay(file.type))display=await displayCopy(bitmap,width,height).catch(()=>null);
+    bitmap.close?.();
   }else{
     const url=URL.createObjectURL(file),video=document.createElement('video');
     try{
@@ -150,7 +153,7 @@ async function makePreview(file){
     }finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
   }
   const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.8));
-  return {blob,width,height,duration};
+  return {blob,width,height,duration,display};
 }
 
 // Date taken and camera from a JPEG's EXIF block. Anything unreadable is skipped.
@@ -652,6 +655,11 @@ function albumPage(view,id,startItem){
       if(preview?.blob){
         try{
           await fetch(itemURL(album.id,item.id,'/thumb'),{method:'PUT',body:preview.blob,headers:{'Content-Type':'image/jpeg'},signal}).then(r=>{if(r.ok)item.thumb=true;});
+        }catch{}
+      }
+      if(preview?.display){
+        try{
+          await fetch(itemURL(album.id,item.id,'/display'),{method:'PUT',body:preview.display,headers:{'Content-Type':'image/jpeg'},signal}).then(r=>{if(r.ok)item.display=true;});
         }catch{}
       }
       entry.state='done';S.finished++;

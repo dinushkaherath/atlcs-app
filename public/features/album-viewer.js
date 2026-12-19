@@ -26,6 +26,23 @@ const thumbOf=entry=>entry.thumb||entry.mime.startsWith('image/');
 // next and previous photos load ahead and show at once, and on iPhone and iPad the same file is what Save to Photos shares.
 const photoFetchLimit=60*1048576;
 const gap=16;
+// The viewer's display copy: a JPEG at most this many pixels on its long side, for photos larger than that.
+// GIFs (which may move) and PNGs (which may be transparent) keep showing their original.
+export const displaySide=2560;
+export async function displayCopy(source,width,height){
+  const scale=displaySide/Math.max(width,height);
+  if(!(scale<1))return null;
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+  const context=canvas.getContext('2d');
+  context.imageSmoothingQuality='high';
+  context.drawImage(source,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.88));
+  canvas.width=canvas.height=0;
+  return blob;
+}
+export const wantsDisplay=mime=>mime==='image/jpeg'||mime==='image/webp';
+
 const mutedKey='album-video-muted';
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -171,6 +188,22 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     direction=0;
     return ready;
   }
+  // Photos added before display copies existed get one the first time their uploader or a manager opens them.
+  const backfilled=new Set();
+  function backfill(entry,image){
+    if(entry.display||backfilled.has(entry.id)||!(entry.mine||album.canManage)||!wantsDisplay(entry.mime))return;
+    const width=image.naturalWidth,height=image.naturalHeight;
+    if(Math.max(width,height)<=displaySide)return;
+    backfilled.add(entry.id);
+    setTimeout(async()=>{
+      try{
+        const blob=await displayCopy(image,width,height);
+        if(!blob)return;
+        const response=await fetch(url(album.id,entry.id,'/display'),{method:'PUT',body:blob,headers:{'Content-Type':'image/jpeg'}});
+        if(response.ok)entry.display=true;
+      }catch{}
+    },800);
+  }
   const gestures=()=>({
     onSwipeDrag:(dx,done)=>drag(dx,done),
     onSwipe:step=>{void move(step);},
@@ -180,21 +213,47 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   });
   function drawPhoto(entry){
     const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
-    const record=entry.size<=photoFetchLimit?fileFor(entry):null;
+    // With a display copy the viewer shows it (sharp at screen size and quick to load), and fetches the original only
+    // when a zoom shows more detail than the copy has. Without one, the original is shown, fetched as a file.
+    const display=entry.display?url(album.id,entry.id,'?size=display'):'';
+    const record=display?null:entry.size<=photoFetchLimit?fileFor(entry):null;
     const cached=record?.file?record.url:'';
-    // The small preview shows at once; the original replaces it when it has loaded, in the same zoomable layer.
-    // A photo already fetched skips the preview and shows sharp straight away.
+    // On iPhone and iPad the original is still fetched in the background, so Save to Photos can share it on the tap.
+    if(display&&library&&entry.size<=photoFetchLimit)fileFor(entry,{progress:()=>syncSave(entry)});
     media.innerHTML=`<div class="album-zoom-frame" data-frame><div class="album-zoom-layer" data-layer>
         ${preview&&!cached?`<img class="album-viewer-preview" alt="" src="${esc(preview)}">`:''}
-        <img class="album-viewer-full${cached?' is-ready':''}" alt="${esc(entry.caption||entry.name)}" ${cached?`src="${esc(cached)}"`:record?'':`src="${esc(original)}"`} decoding="async" draggable="false"></div></div>
-      ${cached?'':'<p class="album-viewer-loading" role="status">Loading full quality…</p>'}`;
+        <img class="album-viewer-full${cached?' is-ready':''}" alt="${esc(entry.caption||entry.name)}" ${cached?`src="${esc(cached)}"`:display?`src="${esc(display)}"`:record?'':`src="${esc(original)}"`} decoding="async" draggable="false"></div></div>
+      ${cached?'':`<p class="album-viewer-loading" role="status">${display?'Loading…':'Loading full quality…'}</p>`}`;
     const frame=media.querySelector('[data-frame]'),layer=media.querySelector('[data-layer]');
-    const full=media.querySelector('.album-viewer-full'),loading=media.querySelector('.album-viewer-loading');
+    const full=media.querySelector('.album-viewer-full');
+    let loading=media.querySelector('.album-viewer-loading'),upgraded=!display;
+    // The display copy's width in pixels, to compare with what the zoom asks for.
+    const displayWidth=()=>full.naturalWidth&&full.src.includes('size=display')?full.naturalWidth:
+      entry.width&&entry.height?entry.width*Math.min(1,displaySide/Math.max(entry.width,entry.height)):displaySide;
+    function upgrade(){
+      if(upgraded)return;
+      upgraded=true;
+      const pill=document.createElement('p');
+      pill.className='album-viewer-loading';pill.setAttribute('role','status');pill.textContent='Loading full resolution…';
+      media.append(pill);
+      const fail=()=>{pill.textContent='Full resolution could not load. Try Download original.';setTimeout(()=>pill.remove(),3000);};
+      const swap=async source=>{
+        const image=new Image();image.src=source;
+        try{await image.decode();}catch{if(!image.naturalWidth){fail();return;}}
+        if(item()?.id!==entry.id||!full.isConnected){pill.remove();return;}
+        full.src=source;pill.remove();
+      };
+      if(entry.size<=photoFetchLimit){
+        const job=fileFor(entry,{progress:value=>{if(value<1)pill.textContent='Loading full resolution… '+Math.round(value*100)+'%';syncSave(entry);}});
+        job.promise.then(()=>swap(job.url),()=>{if(pill.isConnected)void swap(original);});
+      }else void swap(original);
+    }
     zoom=zoomStage(frame,layer,{width:entry.width,height:entry.height,...gestures(),
       onChange:(scale,max)=>{
         find('[data-zoom-reset]').textContent=Math.round(scale*100)+'%';
         find('[data-zoom-out]').disabled=scale<=1.01;find('[data-zoom-in]').disabled=scale>=max-.01;
         dialog.classList.toggle('album-viewer-zoomed',scale>1.01);
+        if(!upgraded&&zoom&&scale*zoom.fitWidth*(devicePixelRatio||1)>displayWidth()*1.1)upgrade();
       },
       onTap:()=>toggleChrome()});
     const previewImage=media.querySelector('.album-viewer-preview');
@@ -202,12 +261,18 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     let shown;
     const visible=new Promise(resolve=>{shown=resolve;});
     const done=()=>{
-      zoom?.setSize(full.naturalWidth,full.naturalHeight);
-      full.classList.add('is-ready');loading?.remove();shown();
+      // The display copy is smaller than the original; the zoom limits follow the original's own size.
+      if(!entry.width||!full.src.includes('size=display'))zoom?.setSize(entry.width||full.naturalWidth,entry.height||full.naturalHeight);
+      full.classList.add('is-ready');loading?.remove();loading=null;shown();
       setTimeout(()=>media.querySelector('.album-viewer-preview')?.remove(),250);
+      if(!display)backfill(entry,full);
     };
     full.onload=()=>{full.decode?.().catch(()=>{}).finally(done)??done();};
-    full.onerror=()=>{if(loading)loading.textContent='The original could not load. Try Download original.';shown();};
+    full.onerror=()=>{
+      // A display copy that fails falls back to the original.
+      if(full.src.includes('size=display')){upgraded=true;full.src=original;return;}
+      if(loading)loading.textContent='The original could not load. Try Download original.';shown();
+    };
     if(previewImage){previewImage.addEventListener('load',shown,{once:true});previewImage.addEventListener('error',shown,{once:true});}
     if(record&&!cached){
       const progress=value=>{if(loading?.isConnected&&value<1)loading.textContent='Loading full quality… '+Math.round(value*100)+'%';};
@@ -322,7 +387,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     if(!entry){clearPeek();return;}
     if(peek.dataset.id!==entry.id){
       peek.dataset.id=entry.id;
-      const record=files.get(entry.id),source=record?.file?record.url:thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+      const record=files.get(entry.id),source=entry.display?url(album.id,entry.id,'?size=display'):record?.file?record.url:thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
       peek.innerHTML=source?`<img alt="" src="${esc(source)}" decoding="async">`:`<span>${icon(entry.mime.startsWith('video/')?'video':'photo')}</span>`;
       if(entry.mime.startsWith('video/'))peek.insertAdjacentHTML('beforeend',`<i>${icon('play')}</i>`);
     }
@@ -415,12 +480,14 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     panel.scrollIntoView({behavior:reduced()?'auto':'smooth',block:'start'});
   }
   function toggleChrome(){dialog.classList.toggle('album-viewer-immersive');}
-  // Neighbouring photos are fetched as files, so moving to them is instant; video posters load for the peek.
+  // Neighbouring photos load ahead (their display copies, which the browser keeps, or else the originals as files),
+  // so moving to them is instant; video posters load for the peek.
   function preload(){
     for(const offset of [1,-1,2]){
       const neighbour=list()[current+offset];
       if(!neighbour)continue;
-      if(neighbour.mime.startsWith('image/')&&neighbour.size<=photoFetchLimit)fileFor(neighbour);
+      if(neighbour.display){const image=new Image();image.decoding='async';image.src=url(album.id,neighbour.id,'?size=display');}
+      else if(neighbour.mime.startsWith('image/')&&neighbour.size<=photoFetchLimit)fileFor(neighbour);
       else if(thumbOf(neighbour)&&offset!==2)new Image().src=url(album.id,neighbour.id,'?size=thumb');
     }
   }
