@@ -97,7 +97,7 @@ def run(engine):
           # The device-made preview is stored with each upload.
           with sqlite3.connect(dbp) as db:
             assert db.execute('SELECT count(*) FROM shared_album_items WHERE album_id=? AND thumb_key IS NOT NULL',(album,)).fetchone()[0]==3
-            exif_id,camera_name=db.execute("SELECT id,camera FROM shared_album_items WHERE name='IMG_2041.jpg'").fetchone()
+            exif_id,camera_name=db.execute("SELECT id,camera FROM shared_album_items WHERE name='IMG_2041.jpg' AND album_id=?",(album,)).fetchone()
             assert camera_name=='Apple iPhone 15',camera_name
           # The uploader opens their photo: details show the camera and date taken, and the caption saves.
           d2.locator('.album-tile[data-item="%s"] button'%exif_id).click()

@@ -127,3 +127,21 @@ test('community albums, managers, revisions and album deletion', async()=>{
   await drainMediaDeletions(env);
   assert.equal(objects.has('album-'+item.id),false);
 });
+
+test('items sort by date added or date taken', async()=>{
+  const {call}=albums();
+  const {id}=await expect(call('staff','','POST',{title:'Sorting'}),201);
+  // Added in this order; taken dates in another, and one photo has no date taken.
+  for(const [name,taken] of [['b.jpg',2024],['a.jpg',2020],['none.jpg',null],['c.jpg',2022]]){
+    const query='/'+id+'/items?name='+name+'&type=image/jpeg'+(taken?'&taken='+Date.UTC(taken,4,1):'');
+    await expect(call('staff',query,'POST',jpeg(),{'content-type':'image/jpeg'}),201);
+    await new Promise(resolve=>setTimeout(resolve,3));
+  }
+  const names=async sort=>(await expect(call('staff','/'+id+(sort?'?sort='+sort:'')))).items.map(i=>i.name);
+  assert.deepEqual(await names(),['c.jpg','none.jpg','a.jpg','b.jpg']);
+  assert.deepEqual(await names('added-asc'),['b.jpg','a.jpg','none.jpg','c.jpg']);
+  // Without a date taken, the date added stands in for it, so that photo sorts as the newest.
+  assert.deepEqual(await names('taken'),['none.jpg','b.jpg','c.jpg','a.jpg']);
+  assert.deepEqual(await names('taken-asc'),['a.jpg','c.jpg','b.jpg','none.jpg']);
+  assert.equal((await call('staff','/'+id+'?sort=random')).status,400);
+});

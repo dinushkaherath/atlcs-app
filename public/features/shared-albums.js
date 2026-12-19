@@ -19,8 +19,36 @@ const base=id=>'albums/'+id;
 // Tile sizes from largest to smallest; the choice is kept on this device.
 const densityNames=['Large','Medium','Small'];
 const densityKey='album-density';
+// Sort by when items were added or when they were taken; the choice is kept on this device.
+const sortNames={added:'Newest added','added-asc':'Oldest added',taken:'Newest taken','taken-asc':'Oldest taken'};
+const sortKey='album-sort';
 const itemURL=(album,item,query='')=>'/api/albums/'+album+'/items/'+item+query;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Some systems give dropped files no type (often .mov); the name says what they are.
+const extensionTypes={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm'};
+const withType=file=>{
+  if(file.type)return file;
+  const type=extensionTypes[file.name.split('.').pop().toLowerCase()];
+  return type?new File([file],file.name,{type,lastModified:file.lastModified}):file;
+};
+// Every file inside dropped folders, any depth, leaving out hidden files such as .DS_Store.
+async function filesFromEntries(entries){
+  const found=[];
+  async function walk(entry){
+    if(entry.name.startsWith('.'))return;
+    if(entry.isFile){found.push(await new Promise((resolve,reject)=>entry.file(resolve,reject)).catch(()=>null));return;}
+    if(!entry.isDirectory)return;
+    const reader=entry.createReader();
+    // Each read returns up to about 100 entries; keep reading until it returns none.
+    for(;;){
+      const batch=await new Promise(resolve=>reader.readEntries(resolve,()=>resolve([])));
+      if(!batch.length)break;
+      for(const child of batch)await walk(child);
+    }
+  }
+  for(const entry of entries)await walk(entry);
+  return found.filter(Boolean);
+}
 
 export function renderAlbums(view,part=''){
   const [id,item]=part.split('/');
@@ -228,6 +256,14 @@ function albumPage(view,id,startItem){
   view.innerHTML='<p class="muted gallery-status" role="status">Loading album…</p>';
   let album=null,next=null,type='all',controller,selecting=false,viewer=null,moreObserver=null;
   let density=Math.min(2,Math.max(0,Number(get(densityKey,1))||0));
+  let sort=sortNames[get(sortKey,'added')]?get(sortKey,'added'):'added';
+  // The date the grid is grouped and ordered by: when taken (or added, when the photo has no date) or when added.
+  const dateOf=item=>sort.startsWith('taken')?(item.takenAt||item.createdAt):item.createdAt;
+  // True when a belongs before b in the chosen order (ties go by id, like the server).
+  const goesBefore=(a,b)=>{
+    const x=dateOf(a),y=dateOf(b),ascending=sort.endsWith('-asc');
+    return x!==y?(ascending?x<y:x>y):(ascending?a.id<b.id:a.id>b.id);
+  };
   const items=new Map(),selected=new Set();
   if(!albumUploads.has(id))albumUploads.set(id,{entries:[],queue:[],uploading:new Set(),abort:new AbortController(),failed:0,finished:0,job:null});
   const S=albumUploads.get(id);
@@ -248,7 +284,8 @@ function albumPage(view,id,startItem){
         '<p class="muted album-view-only">'+icon('lock')+' You can view and download. Ask an album manager if you would like to add photos.</p>')+
       '<div class="gallery-toolbar"><div class="gallery-filters" role="group" aria-label="Show">'+[['all','All'],['image','Photos'],['video','Videos'],...(album.canUpload?[['mine','Mine']]:[])].map(([value,label])=>
         '<button type="button" data-filter="'+value+'" aria-pressed="'+(value===type)+'">'+label+'</button>').join('')+'</div>'+
-      '<div class="album-toolbar-end"><div class="album-density" role="group" aria-label="Tile size">'+iconButton('gridLarge','Larger tiles',{attributes:'data-density="-1"'})+iconButton('gridSmall','Smaller tiles',{attributes:'data-density="1"'})+'</div>'+
+      '<div class="album-toolbar-end"><label class="album-sort">'+icon('history')+'<select data-sort aria-label="Sort by">'+Object.entries(sortNames).map(([value,label])=>
+        '<option value="'+value+'"'+(value===sort?' selected':'')+'>'+label+'</option>').join('')+'</select></label><div class="album-density" role="group" aria-label="Tile size">'+iconButton('gridLarge','Larger tiles',{attributes:'data-density="-1"'})+iconButton('gridSmall','Smaller tiles',{attributes:'data-density="1"'})+'</div>'+
       '<button type="button" class="button outline album-select-toggle" data-select aria-pressed="false">'+icon('check')+'<span>Select</span></button></div></div>'+
       '<div class="album-selection" data-selection hidden><span data-selected-count>0 selected</span>'+(photoLibrary()?'<button type="button" class="button primary album-save-photos" data-save-selected>'+icon('download')+'<span>Save to Photos</span></button>':'')+'<button type="button" class="button outline" data-download-selected>'+icon('download')+(photoLibrary()?'Files':'Download')+'</button>'+
       (album.canManage?'<button type="button" class="button outline" data-cover-selected>'+icon('photo')+'Use as cover</button>':'')+
@@ -258,7 +295,7 @@ function albumPage(view,id,startItem){
     view.querySelector('[data-share]').onclick=event=>openShareLink('#albums/'+album.id,album.title,event.currentTarget);
     view.querySelector('[data-people]').onclick=event=>album.canManage?managePeople(event.currentTarget):showContributors(event.currentTarget,people);
     view.querySelector('[data-settings]')?.addEventListener('click',event=>editSettings(event.currentTarget));
-    drawAddButton();
+    drawAddButton();bindDrop();
     // The upload area tells the uploads module this album is on screen, so the tray leaves its uploads out.
     const uploads=view.querySelector('.album-upload');
     if(uploads){uploads.dataset.uploadQuiet='';follow('album:'+id,uploads,route=>route==='albums/'+id);}
@@ -268,6 +305,7 @@ function albumPage(view,id,startItem){
       for(const other of view.querySelectorAll('[data-filter]'))other.setAttribute('aria-pressed',String(other===button));
       void load();
     };
+    view.querySelector('[data-sort]').onchange=event=>{sort=event.target.value;put(sortKey,sort);void load();};
     view.querySelector('[data-select]').onclick=()=>setSelecting(!selecting);
     view.querySelector('[data-more]').onclick=()=>load(false);
     for(const button of view.querySelectorAll('[data-density]'))button.onclick=()=>setDensity(density+Number(button.dataset.density));
@@ -299,6 +337,56 @@ function albumPage(view,id,startItem){
     addButton.querySelector('button').onclick=()=>files.click();
     files.onchange=()=>{addFiles([...files.files]);files.value='';};
     shell.append(addButton);
+  }
+  // Dropping photos, videos or whole folders anywhere on the album adds them, and so does pasting a picture.
+  // Any file drag is caught while the album is open, so a missed drop never opens the file in place of ACS.
+  let dropOverlay=null;
+  const dropping=new AbortController();
+  function bindDrop(){
+    let depth=0;
+    const hasFiles=event=>[...(event.dataTransfer?.types??[])].includes('Files');
+    const hide=()=>{depth=0;dropOverlay?.remove();dropOverlay=null;};
+    const show=()=>{
+      if(dropOverlay)return;
+      const shell=document.querySelector('#notice')?.parentElement??document.body;
+      dropOverlay=document.createElement('div');
+      dropOverlay.className='album-drop';
+      dropOverlay.setAttribute('aria-hidden','true');
+      dropOverlay.innerHTML=album.canUpload?'<div class="album-drop-card">'+icon('upload')+'<strong>Drop to add to '+esc(album.title)+'</strong><span>Photos, videos and folders</span></div>':
+        '<div class="album-drop-card is-blocked">'+icon('lock')+'<strong>You can view this album</strong><span>Ask an album manager if you would like to add photos.</span></div>';
+      shell.append(dropOverlay);
+    };
+    const options={signal:dropping.signal};
+    document.addEventListener('dragenter',event=>{if(!hasFiles(event))return;event.preventDefault();depth++;show();},options);
+    document.addEventListener('dragover',event=>{
+      if(!hasFiles(event))return;
+      event.preventDefault();event.dataTransfer.dropEffect=album.canUpload?'copy':'none';show();
+    },options);
+    document.addEventListener('dragleave',event=>{
+      if(!hasFiles(event))return;
+      depth=Math.max(0,depth-1);
+      // Safari gives no related target, so leaving the window is told by the pointer reaching its edge.
+      const out=event.clientX<=0||event.clientY<=0||event.clientX>=innerWidth||event.clientY>=innerHeight;
+      if(!depth||out)hide();
+    },options);
+    document.addEventListener('drop',event=>{
+      if(!hasFiles(event))return;
+      event.preventDefault();hide();
+      if(!album.canUpload){notice('You can view this album. Ask an album manager if you would like to add photos.');return;}
+      // Folder entries must be read during the drop; their files are gathered afterwards.
+      const entries=[...event.dataTransfer.items??[]].filter(i=>i.kind==='file').map(i=>i.webkitGetAsEntry?.()).filter(Boolean);
+      if(entries.some(e=>e.isDirectory))void filesFromEntries(entries).then(found=>found.length?addFiles(found):notice('No photos or videos were found in that folder.'));
+      else addFiles([...event.dataTransfer.files]);
+    },options);
+    window.addEventListener('blur',hide,options);
+    document.addEventListener('paste',event=>{
+      if(!album.canUpload||event.target.closest?.('input,textarea,[contenteditable]')||document.querySelector('dialog[open]:not(.album-viewer)'))return;
+      const pasted=[...event.clipboardData?.files??[]];
+      if(!pasted.length)return;
+      event.preventDefault();
+      // Pasted screenshots are all called image.png; give each its own name.
+      addFiles(pasted.map((file,i)=>/^image\.(png|jpe?g|gif|webp)$/i.test(file.name)?new File([file],'Pasted '+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+(pasted.length>1?'-'+(i+1):'')+'.'+file.name.split('.').pop(),{type:file.type,lastModified:Date.now()}):file));
+    },options);
   }
   function drawCover(){
     const holder=view.querySelector('[data-hero-cover]');
@@ -413,7 +501,7 @@ function albumPage(view,id,startItem){
     syncSelection();
   }
   // Days in the grid, newest first, like the order items are listed in.
-  function daySection(time,prepend){
+  function daySection(time,beforeTile){
     const date=new Date(time),key=date.toDateString(),root=view.querySelector('[data-grid]');
     let section=[...root.children].find(child=>child.dataset.day===key);
     if(!section){
@@ -426,7 +514,8 @@ function albumPage(view,id,startItem){
         for(const t of tiles){if(all){selected.delete(t.dataset.item);t.removeAttribute('aria-selected');}else{selected.add(t.dataset.item);t.setAttribute('aria-selected','true');}}
         syncSelection();
       };
-      if(prepend)root.prepend(section);else root.append(section);
+      const later=beforeTile?.closest('.album-day');
+      if(later)root.insertBefore(section,later);else root.append(section);
     }
     return section.querySelector('.gallery-grid');
   }
@@ -439,9 +528,15 @@ function albumPage(view,id,startItem){
     }
   }
 
-  function tile(item,{prepend=false}={}){
+  // place: a new upload goes where the chosen order puts it, or waits for its page when that is not loaded yet.
+  function tile(item,{place=false}={}){
     if(!view.querySelector('[data-grid]')||items.has(item.id))return;
-    const grid=daySection(item.createdAt,prepend);
+    let before=null;
+    if(place){
+      before=[...view.querySelectorAll('.album-tile')].find(other=>{const shown=items.get(other.dataset.item);return shown&&goesBefore(item,shown);})??null;
+      if(!before&&next!==null)return;
+    }
+    const grid=daySection(dateOf(item),before);
     items.set(item.id,item);
     const image=item.mime.startsWith('image/'),url=itemURL(album.id,item.id);
     const label=(image?'View photo ':'Play video ')+(item.caption||item.name)+(item.duration?', '+durationLabel(item.duration):'')+', added by '+item.uploader;
@@ -452,7 +547,7 @@ function albumPage(view,id,startItem){
     article.innerHTML='<button type="button" class="gallery-thumbnail" aria-label="'+esc(label)+'" title="'+esc(item.caption||item.name)+'">'+preview+
       (image?'':'<span class="gallery-video-badge album-duration" aria-hidden="true">'+icon('play')+(item.duration?'<span>'+durationLabel(item.duration)+'</span>':'')+'</span>')+'<span class="album-check" aria-hidden="true">'+icon('check')+'</span>'+
       '<span class="album-tile-meta" aria-hidden="true"><strong>'+esc(item.uploader)+'</strong>'+(item.caption?'<span>'+esc(item.caption)+'</span>':'')+'</span></button>';
-    if(prepend)grid.prepend(article);else grid.append(article);
+    if(before&&before.parentElement===grid)grid.insertBefore(article,before);else grid.append(article);
     const button=article.querySelector('button'),video=article.querySelector('video[data-src]');
     if(video){if(thumbnailObserver)thumbnailObserver.observe(video);else{video.src=video.dataset.src;delete video.dataset.src;}}
     const img=article.querySelector('img');
@@ -476,7 +571,7 @@ function albumPage(view,id,startItem){
     if(status){status.classList.remove('gallery-empty');status.textContent=reset?'Loading…':'';}
     if(more)more.disabled=true;
     try{
-      const data=await api(base(id)+'?'+new URLSearchParams({type,offset:reset?0:next??0}),{signal:active.signal});
+      const data=await api(base(id)+'?'+new URLSearchParams({type,sort,offset:reset?0:next??0}),{signal:active.signal});
       if(active.signal.aborted||!view.isConnected)return;
       if(data.album){
         const first=!album;
@@ -508,7 +603,8 @@ function albumPage(view,id,startItem){
   // Uploads: three at a time, previews made just before each file is sent.
   function addFiles(files){
     const limitLarge=album.limits.large;
-    for(const file of files){
+    for(const chosen of files){
+      const file=withType(chosen);
       const entry={file,id:crypto.randomUUID(),progress:0,state:'waiting',error:''};
       if(!types.includes(file.type)){entry.state='failed';entry.error='Not a supported photo or video. Use JPEG, PNG, WebP, GIF, MP4, MOV or WebM.';S.failed++;}
       else if(file.size>limitLarge){entry.state='failed';entry.error='Larger than '+sizeLabel(limitLarge)+'.';S.failed++;}
@@ -568,7 +664,7 @@ function albumPage(view,id,startItem){
   // A finished upload shows in the album page that is open now.
   S.added=item=>{
     if(type==='all'||type==='mine'||item.mime.startsWith(type+'/')){
-      tile(item,{prepend:true});countDays();drawCover();viewer?.itemsChanged?.();
+      tile(item,{place:true});countDays();drawCover();viewer?.itemsChanged?.();
       const status=view.querySelector('[data-status]');if(status){status.textContent='';status.classList.remove('gallery-empty');}
     }
     if(album.counts){album.counts[item.mime.startsWith('video/')?'videos':'photos']++;drawMeta();}
@@ -605,7 +701,7 @@ function albumPage(view,id,startItem){
     box.querySelector('[data-clear-uploads]')?.addEventListener('click',()=>{S.entries.length=0;S.failed=S.finished=0;drawQueue();});
     box.querySelector('[data-retry-uploads]')?.addEventListener('click',()=>{
       const retry=S.entries.filter(e=>e.state==='failed'&&retryable(e));
-      for(const e of retry){e.state='waiting';e.progress=0;e.error='';failed--;S.queue.push(e);}
+      for(const e of retry){e.state='waiting';e.progress=0;e.error='';S.failed--;S.queue.push(e);}
       pump();
     });
   }
@@ -829,6 +925,6 @@ function albumPage(view,id,startItem){
     drawPeople();view.append(dialog);showDialog(dialog);find('[name=person]').focus();
   }
 
-  view.addEventListener('panelhide',()=>{addButton?.remove();addButton=null;document.documentElement.classList.remove('album-add-on');controller?.abort();thumbnailObserver?.disconnect();moreObserver?.disconnect();view.querySelector('dialog.album-viewer[open]')?.close();},{once:true});
+  view.addEventListener('panelhide',()=>{addButton?.remove();addButton=null;dropping.abort();dropOverlay?.remove();dropOverlay=null;document.documentElement.classList.remove('album-add-on');controller?.abort();thumbnailObserver?.disconnect();moreObserver?.disconnect();view.querySelector('dialog.album-viewer[open]')?.close();},{once:true});
   return load();
 }

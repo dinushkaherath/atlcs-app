@@ -94,15 +94,20 @@ const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.ca
   width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
   uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId});
 
+// Items by when they were added, or by when they were taken (the photo's own date, or when it was added if it has none).
+const sortOrders={
+  added:'i.created_at DESC,i.id DESC','added-asc':'i.created_at ASC,i.id ASC',
+  taken:'coalesce(i.taken_at,i.created_at) DESC,i.id DESC','taken-asc':'coalesce(i.taken_at,i.created_at) ASC,i.id ASC'
+};
 async function albumDetail(request,db,identity,access){
   const {album,role}=access,params=new URL(request.url).searchParams;
-  const offset=Number(params.get('offset')||0),type=params.get('type')||'all';
-  if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type))throw new RequestError('Invalid page.');
+  const offset=Number(params.get('offset')||0),type=params.get('type')||'all',sort=params.get('sort')||'added';
+  if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type)||!sortOrders[sort])throw new RequestError('Invalid page.');
   const manager=rank[role]>=rank.manager;
   const [{results},count,owner,list]=await Promise.all([
     db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id
       WHERE i.album_id=? AND (?='all' OR (?='mine' AND i.uploader_id=?) OR i.mime LIKE ?||'/%')
-      ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?`).bind(album.id,type,type,identity.userId,type,pageSize+1,offset).all(),
+      ORDER BY ${sortOrders[sort]} LIMIT ? OFFSET ?`).bind(album.id,type,type,identity.userId,type,pageSize+1,offset).all(),
     offset?null:db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE mime LIKE 'image/%') AS photos,
       count(*) FILTER(WHERE mime LIKE 'video/%') AS videos,count(DISTINCT uploader_id) AS contributors FROM shared_album_items WHERE album_id=?`).bind(album.id).first(),
     offset?null:db.prepare("SELECT coalesce(name,'') AS name FROM profiles WHERE user_id=?").bind(album.owner_id??'').first(),

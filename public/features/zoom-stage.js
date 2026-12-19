@@ -2,10 +2,11 @@
 // The frame clips; the layer holds the picture (and its preview) at the fitted size,
 // and is moved and scaled. With the picture at fit size, drags become swipes:
 // sideways to move between items, down to close and up for the details.
+// With zoomable false (videos) only those swipes and taps remain, and a tap is reported at once.
 const tapSlop=10,tapTime=300,doubleSlop=30,axisSlop=8;
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe,onDismissDrag,onDismiss,onSwipeUp,onTap}={}){
+export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwipeDrag,onSwipe,onDismissDrag,onDismiss,onSwipeUp,onTap}={}){
   let natural={width:width||0,height:height||0},fit={x:0,y:0,w:0,h:0},box={w:0,h:0};
   let scale=1,tx=0,ty=0,maxScale=4,frameId=0,inertia=0;
   const pointers=new Map();
@@ -13,6 +14,7 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
 
   function measure(){
     box={w:frame.clientWidth,h:frame.clientHeight};
+    if(!zoomable)return false;
     if(!natural.width||!natural.height||!box.w||!box.h)return false;
     const ratio=Math.min(box.w/natural.width,box.h/natural.height);
     const w=natural.width*ratio,h=natural.height*ratio;
@@ -33,6 +35,7 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
   // Past the edge, a drag moves a third as far, like a rubber band.
   const rubber=(value,[low,high])=>value<low?low-(low-value)/3:value>high?high+(value-high)/3:value;
   function paint(animate=false){
+    if(!zoomable)return;
     layer.classList.toggle('zoom-animate',animate&&!reduced());
     layer.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale+')';
     frame.classList.toggle('is-zoomed',scale>1.01);
@@ -60,12 +63,16 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
     return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
   }
   frame.addEventListener('pointerdown',event=>{
-    if(event.button!==0||event.target.closest('button,a,video'))return;
+    if(event.button!==0||event.target.closest(zoomable?'button,a,video,input':'button,a,input'))return;
     stopInertia();
     const point=local(event);
     pointers.set(event.pointerId,point);
     frame.setPointerCapture?.(event.pointerId);
-    if(pointers.size===2){
+    if(pointers.size===2&&!zoomable){
+      if(gesture?.kind==='swipe')onSwipeDrag?.(0,true);
+      if(gesture?.kind==='dismiss')onDismissDrag?.(0,true);
+      gesture={kind:'done',samples:[]};
+    }else if(pointers.size===2){
       const p=pinchState();
       if(gesture?.kind==='swipe')onSwipeDrag?.(0,true);
       if(gesture?.kind==='dismiss')onDismissDrag?.(0,true);
@@ -142,11 +149,15 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
     }
     if(kind==='pan'){settle(true);glide(v);}
     else if(kind==='swipe'){
-      if(Math.abs(dx)>box.w*.2||Math.abs(v.x)>.45)onSwipe?.(dx<0?1:-1);else onSwipeDrag?.(0,true);
+      // A drag far enough or a quick flick moves on, unless the finger was heading back when it let go.
+      const back=Math.sign(v.x)!==Math.sign(dx)&&Math.abs(v.x)>.3;
+      if(!back&&(Math.abs(dx)>box.w*.2||Math.abs(v.x)>.45))onSwipe?.(dx<0?1:-1);else onSwipeDrag?.(0,true);
     }else if(kind==='dismiss'){
-      if(dy>box.h*.18||v.y>.6)onDismiss?.();else onDismissDrag?.(0,true);
+      if(v.y>-.3&&(dy>box.h*.18||v.y>.6))onDismiss?.();else onDismissDrag?.(0,true);
     }else if(kind==='up'){
       if(-dy>40||v.y<-.4)onSwipeUp?.();
+    }else if(kind==='press'&&!zoomable){
+      if(event.timeStamp-gesture.time<500)onTap?.({mouse:gesture.mouse});
     }else if(kind==='press'&&event.timeStamp-gesture.time<tapTime){
       // Two taps close together zoom in where tapped, or back out.
       if(lastTap&&event.timeStamp-lastTap.time<tapTime&&Math.hypot(point.x-lastTap.x,point.y-lastTap.y)<doubleSlop){
@@ -157,7 +168,7 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
         lastTap={x:point.x,y:point.y,time:event.timeStamp};
         const mouse=gesture.mouse;
         clearTimeout(tapTimer);
-        tapTimer=setTimeout(()=>{lastTap=null;if(!mouse)onTap?.();},tapTime);
+        tapTimer=setTimeout(()=>{lastTap=null;if(!mouse)onTap?.({mouse:false});},tapTime);
       }
     }
     gesture=null;
@@ -166,7 +177,8 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
 
   // Trackpad pinch and Ctrl-wheel zoom; two-finger scrolling pans, or moves between items when not zoomed.
   frame.addEventListener('wheel',event=>{
-    if(!fit.w)return;
+    if(!fit.w&&zoomable)return;
+    if(!zoomable&&(event.ctrlKey||event.metaKey||Math.abs(event.deltaX)<=Math.abs(event.deltaY)))return;
     event.preventDefault();stopInertia();
     const point=local(event);
     const unit=event.deltaMode===1?16:event.deltaMode===2?box.h:1;
@@ -182,7 +194,7 @@ export function zoomStage(frame,layer,{width,height,onChange,onSwipeDrag,onSwipe
     }
   },{passive:false});
   // Safari on a Mac reports trackpad pinches as gesture events instead of wheel events.
-  frame.addEventListener('gesturestart',event=>{event.preventDefault();safariStart={scale,...local(event)};});
+  frame.addEventListener('gesturestart',event=>{if(!zoomable)return;event.preventDefault();safariStart={scale,...local(event)};});
   frame.addEventListener('gesturechange',event=>{if(!safariStart)return;event.preventDefault();zoomAt(safariStart.scale*event.scale,safariStart.x,safariStart.y);});
   frame.addEventListener('gestureend',event=>{event.preventDefault();safariStart=null;});
 

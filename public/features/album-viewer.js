@@ -22,8 +22,12 @@ const initial=name=>esc(name.trim()[0]?.toUpperCase()??'?');
 const infoKey='album-viewer-info';
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
 const thumbOf=entry=>entry.thumb||entry.mime.startsWith('image/');
-// Photos up to this size are fetched as files on iPhone and iPad, so one download both shows them and saves them.
+// Photos up to this size are fetched as files: originals are not cached by the browser, so this is what lets the
+// next and previous photos load ahead and show at once, and on iPhone and iPad the same file is what Save to Photos shares.
 const photoFetchLimit=60*1048576;
+const gap=16;
+const mutedKey='album-video-muted';
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute}){
   const library=photoLibrary();
@@ -42,6 +46,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       <div class="album-viewer-main">
         <div class="album-viewer-stage" data-stage>
           <div class="album-viewer-media" data-media></div>
+          <div class="album-viewer-peek" data-peek hidden aria-hidden="true"></div>
           ${iconButton('back','Previous',{attributes:'data-prev'})}
           ${iconButton('next','Next',{attributes:'data-next'})}
           <div class="album-zoom-controls" data-zoom-controls role="group" aria-label="Zoom" hidden>
@@ -56,8 +61,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       <aside class="album-viewer-info" data-panel aria-label="Details"></aside>
     </div>`;
   const find=selector=>dialog.querySelector(selector);
-  const stage=find('[data-stage]'),media=find('[data-media]'),panel=find('[data-panel]'),strip=find('[data-strip]'),body=find('.album-viewer-body');
-  let current=index,guard=null,closing=false,zoom=null,stripCount=-1,direction=0,hintShown=Boolean(get('album-viewer-hint',false));
+  const stage=find('[data-stage]'),media=find('[data-media]'),peek=find('[data-peek]'),panel=find('[data-panel]'),strip=find('[data-strip]'),body=find('.album-viewer-body');
+  let current=index,guard=null,closing=false,zoom=null,player=null,sliding=false,stripCount=-1,direction=0,hintShown=Boolean(get('album-viewer-hint',false));
   const list=()=>items();
   const item=()=>list()[current];
   const wide=()=>matchMedia('(min-width:900px)').matches;
@@ -71,7 +76,9 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       const abort=new AbortController();
       record={abort,url:null,progress:0,listeners:new Set(),file:null};
       record.promise=fetchFile(url(album.id,entry.id),entry.name,entry.mime,{signal:abort.signal,progress:value=>{record.progress=value;for(const listener of record.listeners)listener(value);}})
-        .then(file=>(record.file=file),error=>{files.delete(entry.id);throw error;});
+        .then(file=>{record.file=file;record.url??=URL.createObjectURL(file);return file;},error=>{if(files.get(entry.id)===record)files.delete(entry.id);throw error;});
+      // Preloads that are dropped or fail are not errors; whoever waits on the file handles its failure.
+      record.promise.catch(()=>{});
       files.set(entry.id,record);
     }
     files.delete(entry.id);files.set(entry.id,record);
@@ -147,80 +154,232 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     });
   }
 
+  // Draws the item and resolves once something of it is on screen, so a peek laid over it can go.
   function drawMedia(entry){
-    const image=entry.mime.startsWith('image/'),original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
     for(const video of media.querySelectorAll('video')){video.pause();video.removeAttribute('src');video.load();}
+    player?.destroy();player=null;
     zoom?.destroy();zoom=null;
-    media.style.transform='';media.style.opacity='';
+    media.style.transform='';media.style.opacity='';media.classList.remove('album-media-spring');
+    dialog.classList.remove('album-viewer-zoomed');
+    const image=entry.mime.startsWith('image/');
     find('[data-zoom-controls]').hidden=!image||!hover();
-    if(image){
-      // The small preview shows at once; the original replaces it when it has loaded, in the same zoomable layer.
-      media.innerHTML=`<div class="album-zoom-frame" data-frame><div class="album-zoom-layer" data-layer>
-          ${preview?`<img class="album-viewer-preview" alt="" src="${esc(preview)}">`:''}
-          <img class="album-viewer-full" alt="${esc(entry.caption||entry.name)}" ${library&&entry.size<=photoFetchLimit?'':`src="${esc(original)}"`} decoding="async" draggable="false"></div></div>
-        <p class="album-viewer-loading" role="status">Loading full quality…</p>`;
-      const frame=media.querySelector('[data-frame]'),layer=media.querySelector('[data-layer]');
-      const full=media.querySelector('.album-viewer-full'),loading=media.querySelector('.album-viewer-loading');
-      zoom=zoomStage(frame,layer,{width:entry.width,height:entry.height,
-        onChange:(scale,max)=>{
-          find('[data-zoom-reset]').textContent=Math.round(scale*100)+'%';
-          find('[data-zoom-out]').disabled=scale<=1.01;find('[data-zoom-in]').disabled=scale>=max-.01;
-          dialog.classList.toggle('album-viewer-zoomed',scale>1.01);
-        },
-        onSwipeDrag:(dx,done)=>drag(dx,done),
-        onSwipe:step=>{void move(step);},
-        onDismissDrag:(dy,done)=>dismissDrag(dy,done),
-        onDismiss:()=>{void close();},
-        onSwipeUp:()=>revealInfo(),
-        onTap:()=>toggleChrome()});
-      const preload=media.querySelector('.album-viewer-preview');
-      if(preload&&!entry.width)preload.onload=()=>zoom?.setSize(preload.naturalWidth,preload.naturalHeight);
-      const ready=()=>{
-        zoom?.setSize(full.naturalWidth,full.naturalHeight);
-        full.classList.add('is-ready');loading.remove();
-        setTimeout(()=>media.querySelector('.album-viewer-preview')?.remove(),250);
-      };
-      full.onload=ready;full.onerror=()=>{loading.textContent='The original could not load. Try Download original.';};
-      if(library&&entry.size<=photoFetchLimit){
-        const record=fileFor(entry);
-        record.promise.then(file=>{
-          if(item()?.id!==entry.id||!full.isConnected)return;
-          record.url??=URL.createObjectURL(file);full.src=record.url;syncSave(entry);
-        },()=>{if(full.isConnected)full.src=original;});
-      }else if(full.complete&&full.naturalWidth)ready();
-      if(!hintShown){
-        hintShown=true;put('album-viewer-hint',true);
-        const hint=find('[data-hint]');
-        hint.textContent=hover()?'Double-click or pinch the trackpad to zoom':'Pinch or double-tap to zoom · Swipe down to close';
-        hint.hidden=false;setTimeout(()=>{hint.hidden=true;},3500);
-      }
-    }else{
-      media.innerHTML=`<video controls playsinline preload="metadata" ${preview?`poster="${esc(preview)}"`:''} src="${esc(original)}" aria-label="${esc(entry.caption||entry.name)}"></video>`;
-      dialog.classList.remove('album-viewer-zoomed');
-    }
+    const ready=image?drawPhoto(entry):drawVideo(entry);
     if(direction&&!reduced()){
       media.classList.remove('album-slide-next','album-slide-prev');void media.offsetWidth;
       media.classList.add(direction>0?'album-slide-next':'album-slide-prev');
     }
     direction=0;
+    return ready;
   }
-  // While a finger drags sideways the picture follows it; letting go springs back unless it went far enough.
+  const gestures=()=>({
+    onSwipeDrag:(dx,done)=>drag(dx,done),
+    onSwipe:step=>{void move(step);},
+    onDismissDrag:(dy,done)=>dismissDrag(dy,done),
+    onDismiss:()=>{void close();},
+    onSwipeUp:()=>revealInfo()
+  });
+  function drawPhoto(entry){
+    const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+    const record=entry.size<=photoFetchLimit?fileFor(entry):null;
+    const cached=record?.file?record.url:'';
+    // The small preview shows at once; the original replaces it when it has loaded, in the same zoomable layer.
+    // A photo already fetched skips the preview and shows sharp straight away.
+    media.innerHTML=`<div class="album-zoom-frame" data-frame><div class="album-zoom-layer" data-layer>
+        ${preview&&!cached?`<img class="album-viewer-preview" alt="" src="${esc(preview)}">`:''}
+        <img class="album-viewer-full${cached?' is-ready':''}" alt="${esc(entry.caption||entry.name)}" ${cached?`src="${esc(cached)}"`:record?'':`src="${esc(original)}"`} decoding="async" draggable="false"></div></div>
+      ${cached?'':'<p class="album-viewer-loading" role="status">Loading full quality…</p>'}`;
+    const frame=media.querySelector('[data-frame]'),layer=media.querySelector('[data-layer]');
+    const full=media.querySelector('.album-viewer-full'),loading=media.querySelector('.album-viewer-loading');
+    zoom=zoomStage(frame,layer,{width:entry.width,height:entry.height,...gestures(),
+      onChange:(scale,max)=>{
+        find('[data-zoom-reset]').textContent=Math.round(scale*100)+'%';
+        find('[data-zoom-out]').disabled=scale<=1.01;find('[data-zoom-in]').disabled=scale>=max-.01;
+        dialog.classList.toggle('album-viewer-zoomed',scale>1.01);
+      },
+      onTap:()=>toggleChrome()});
+    const previewImage=media.querySelector('.album-viewer-preview');
+    if(previewImage&&!entry.width)previewImage.onload=()=>zoom?.setSize(previewImage.naturalWidth,previewImage.naturalHeight);
+    let shown;
+    const visible=new Promise(resolve=>{shown=resolve;});
+    const done=()=>{
+      zoom?.setSize(full.naturalWidth,full.naturalHeight);
+      full.classList.add('is-ready');loading?.remove();shown();
+      setTimeout(()=>media.querySelector('.album-viewer-preview')?.remove(),250);
+    };
+    full.onload=()=>{full.decode?.().catch(()=>{}).finally(done)??done();};
+    full.onerror=()=>{if(loading)loading.textContent='The original could not load. Try Download original.';shown();};
+    if(previewImage){previewImage.addEventListener('load',shown,{once:true});previewImage.addEventListener('error',shown,{once:true});}
+    if(record&&!cached){
+      const progress=value=>{if(loading?.isConnected&&value<1)loading.textContent='Loading full quality… '+Math.round(value*100)+'%';};
+      record.listeners.add(progress);
+      record.promise.then(()=>{
+        record.listeners.delete(progress);
+        if(item()?.id!==entry.id||!full.isConnected)return;
+        full.src=record.url;syncSave(entry);
+      },()=>{record.listeners.delete(progress);if(full.isConnected)full.src=original;});
+    }else if(full.complete&&full.naturalWidth)done();
+    if(!hintShown){
+      hintShown=true;put('album-viewer-hint',true);
+      const hint=find('[data-hint]');
+      hint.textContent=hover()?'Double-click or pinch the trackpad to zoom':'Pinch or double-tap to zoom · Swipe down to close';
+      hint.hidden=false;setTimeout(()=>{hint.hidden=true;},3500);
+    }
+    return visible;
+  }
+  // Videos get their own controls so the same swipes work over them: sideways to move, down to close.
+  // A tap shows or hides the controls on touch screens; a click plays or pauses with a mouse.
+  function drawVideo(entry){
+    const original=url(album.id,entry.id),preview=thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+    const pip=Boolean(document.pictureInPictureEnabled);
+    find('[data-hint]').hidden=true;
+    media.innerHTML=`<div class="album-video" data-video-box>
+        <div class="album-zoom-frame album-video-frame" data-frame><div class="album-video-layer" data-layer>
+          <video playsinline preload="auto" ${preview?`poster="${esc(preview)}"`:''} src="${esc(original)}" aria-label="${esc(entry.caption||entry.name)}"></video></div></div>
+        <span class="album-video-spinner" data-spinner hidden aria-hidden="true"></span>
+        <button type="button" class="album-video-big" data-big aria-label="Play">${icon('play')}</button>
+        <p class="album-viewer-loading album-video-error" data-error role="status" hidden></p>
+        <div class="album-video-controls" data-controls>
+          ${iconButton('play','Play (K)',{attributes:'data-play'})}
+          <span class="album-video-time" data-time>0:00</span>
+          <input type="range" min="0" max="1000" step="1" value="0" aria-label="Position in video" data-seek>
+          <span class="album-video-time" data-length>${entry.duration?durationLabel(entry.duration):''}</span>
+          ${iconButton('volume','Mute (M)',{attributes:'data-mute'})}
+          ${pip?iconButton('pip','Picture in picture',{attributes:'data-pip'}):''}
+        </div>
+      </div>`;
+    const box=media.querySelector('[data-video-box]'),video=media.querySelector('video'),seek=media.querySelector('[data-seek]');
+    const playButton=media.querySelector('[data-play]'),big=media.querySelector('[data-big]'),muteButton=media.querySelector('[data-mute]');
+    const spinner=media.querySelector('[data-spinner]'),error=media.querySelector('[data-error]');
+    video.muted=get(mutedKey,false)===true;
+    let idleTimer=0,spinTimer=0,seeking=false;
+    const listening=new AbortController(),on=(target,type,fn)=>target.addEventListener(type,fn,{signal:listening.signal});
+    const length=()=>Number.isFinite(video.duration)&&video.duration>0?video.duration:(entry.duration||0)/1000;
+    const clock=seconds=>durationLabel(Math.max(0,seconds)*1000);
+    function wake(){
+      box.classList.remove('is-idle');clearTimeout(idleTimer);
+      if(!video.paused)idleTimer=setTimeout(()=>{if(!box.contains(document.activeElement)||document.activeElement===video)box.classList.add('is-idle');},2600);
+    }
+    function syncPlay(){
+      const paused=video.paused;
+      box.classList.toggle('is-paused',paused);
+      playButton.innerHTML=icon(paused?'play':'pause');
+      playButton.setAttribute('aria-label',paused?'Play (K)':'Pause (K)');playButton.title=playButton.getAttribute('aria-label');
+      big.innerHTML=icon(paused?'play':'pause');big.setAttribute('aria-label',paused?'Play':'Pause');
+      wake();
+    }
+    function syncMute(){
+      const silent=video.muted||video.volume===0;
+      muteButton.innerHTML=icon(silent?'mute':'volume');
+      muteButton.setAttribute('aria-label',silent?'Unmute (M)':'Mute (M)');muteButton.title=muteButton.getAttribute('aria-label');
+    }
+    function syncTime(){
+      const total=length();
+      media.querySelector('[data-time]').textContent=clock(video.currentTime);
+      if(total)media.querySelector('[data-length]').textContent=clock(total);
+      if(!seeking&&total)seek.value=String(Math.round(video.currentTime/total*1000));
+      seek.style.setProperty('--seek',(Number(seek.value)/10)+'%');
+      let buffered=0;
+      for(let i=0;i<video.buffered.length;i++)if(video.buffered.start(i)<=video.currentTime+.5)buffered=Math.max(buffered,video.buffered.end(i));
+      seek.style.setProperty('--buffered',(total?Math.min(100,buffered/total*100):0)+'%');
+    }
+    const spin=show=>{clearTimeout(spinTimer);if(show)spinTimer=setTimeout(()=>{spinner.hidden=false;},350);else spinner.hidden=true;};
+    const toggle=()=>{if(video.paused)void video.play().catch(()=>{});else video.pause();};
+    const skip=seconds=>{const total=length();video.currentTime=Math.min(total||Infinity,Math.max(0,video.currentTime+seconds));wake();};
+    on(video,'play',syncPlay);on(video,'pause',syncPlay);on(video,'ended',syncPlay);
+    on(video,'timeupdate',syncTime);on(video,'progress',syncTime);on(video,'durationchange',syncTime);on(video,'loadedmetadata',syncTime);
+    on(video,'volumechange',()=>{syncMute();put(mutedKey,video.muted);});
+    on(video,'waiting',()=>spin(true));on(video,'seeking',()=>spin(true));
+    for(const type of ['playing','canplay','seeked','pause'])on(video,type,()=>spin(false));
+    on(video,'error',()=>{
+      spin(false);box.classList.add('has-error');
+      error.textContent=entry.mime==='video/quicktime'?'This video cannot play in this browser. Download it to watch.':'This video could not play. Try Download original.';
+      error.hidden=false;
+    });
+    on(seek,'input',()=>{seeking=true;const total=length();if(total){video.currentTime=Number(seek.value)/1000*total;media.querySelector('[data-time]').textContent=clock(video.currentTime);}seek.style.setProperty('--seek',(Number(seek.value)/10)+'%');wake();});
+    on(seek,'change',()=>{seeking=false;});
+    on(playButton,'click',toggle);on(big,'click',toggle);
+    on(muteButton,'click',()=>{video.muted=!video.muted;if(!video.muted&&video.volume===0)video.volume=1;});
+    media.querySelector('[data-pip]')?.addEventListener('click',()=>{
+      if(document.pictureInPictureElement===video)void document.exitPictureInPicture().catch(()=>{});
+      else void video.requestPictureInPicture().catch(()=>notice('Picture in picture is not available for this video.'));
+    },{signal:listening.signal});
+    on(box,'pointermove',event=>{if(event.pointerType==='mouse')wake();});
+    on(box,'focusin',wake);
+    zoom=zoomStage(media.querySelector('[data-frame]'),media.querySelector('[data-layer]'),{zoomable:false,...gestures(),
+      onTap:({mouse})=>{if(mouse){toggle();return;}if(box.classList.contains('is-idle')||dialog.classList.contains('album-viewer-immersive')){wake();dialog.classList.remove('album-viewer-immersive');}else toggleChrome();}});
+    syncPlay();syncMute();syncTime();spin(true);
+    // Opening or moving to a video plays it; if the browser will not allow that, the big play button stays.
+    void video.play().catch(()=>{spin(false);syncPlay();});
+    player={toggle,skip,mute:()=>muteButton.click(),destroy(){listening.abort();clearTimeout(idleTimer);clearTimeout(spinTimer);if(document.pictureInPictureElement===video)void document.exitPictureInPicture().catch(()=>{});}};
+    return new Promise(resolve=>{
+      if(video.readyState>=2)resolve();
+      for(const type of ['loadeddata','error'])video.addEventListener(type,()=>resolve(),{once:true});
+      if(preview){const poster=new Image();poster.onload=poster.onerror=()=>resolve();poster.src=preview;}
+    });
+  }
+  // The next or previous item, laid beside the current one while a finger drags and while the slide finishes.
+  function setPeek(entry,step){
+    if(!entry){clearPeek();return;}
+    if(peek.dataset.id!==entry.id){
+      peek.dataset.id=entry.id;
+      const record=files.get(entry.id),source=record?.file?record.url:thumbOf(entry)?url(album.id,entry.id,'?size=thumb'):'';
+      peek.innerHTML=source?`<img alt="" src="${esc(source)}" decoding="async">`:`<span>${icon(entry.mime.startsWith('video/')?'video':'photo')}</span>`;
+      if(entry.mime.startsWith('video/'))peek.insertAdjacentHTML('beforeend',`<i>${icon('play')}</i>`);
+    }
+    peek.dataset.step=String(step);
+    peek.hidden=false;
+  }
+  function clearPeek(){peek.hidden=true;peek.replaceChildren();delete peek.dataset.id;delete peek.dataset.step;peek.style.transform='';peek.classList.remove('album-media-spring');}
+  // While a finger drags sideways the picture follows it with the next one beside it; letting go
+  // slides on to that one when the drag went far enough, or springs back.
   function drag(dx,done){
-    const entries=list();
-    const edge=(dx>0&&current===0)||(dx<0&&current===entries.length-1);
-    media.classList.toggle('album-media-spring',done);
-    media.style.transform=done?'':'translateX('+(edge?dx/3:dx)+'px)';
+    if(sliding)return;
+    const width=stage.clientWidth+gap;
+    if(done){
+      const step=Number(peek.dataset.step||0);
+      media.classList.add('album-media-spring');media.style.transform='';
+      if(step){peek.classList.add('album-media-spring');peek.style.transform='translateX('+step*width+'px)';setTimeout(()=>{if(!sliding)clearPeek();},240);}
+      return;
+    }
+    const step=dx<0?1:-1,neighbour=dx?list()[current+step]:null;
+    media.classList.remove('album-media-spring');peek.classList.remove('album-media-spring');
+    media.style.transform='translateX('+(neighbour?dx:dx/3)+'px)';
+    if(neighbour){setPeek(neighbour,step);peek.style.transform='translateX('+(step*width+dx)+'px)';}
+    else clearPeek();
   }
   function dismissDrag(dy,done){
     media.classList.toggle('album-media-spring',done);
     media.style.transform=done?'':'translateY('+dy+'px) scale('+Math.max(.85,1-dy/1500)+')';
     dialog.style.setProperty('--dismiss',done?'1':String(Math.max(.25,1-dy/400)));
   }
+  // One step slides the current item out and the next one in; a longer jump from the strip just fades across.
+  // Presses that arrive during a slide are kept and run after it, one step at a time.
+  let queued=0;
   async function move(step){
-    const next=current+step;
-    if(!list()[next]){drag(0,true);return;}
-    direction=step;
-    await show(next);
+    if(sliding){if(Math.abs(step)===1)queued=Math.max(-5,Math.min(5,queued+step));return;}
+    const next=current+step,entry=list()[next];
+    if(!entry){drag(0,true);return;}
+    if(Math.abs(step)!==1||reduced()){direction=step;await show(next);return;}
+    if(guard?.dirty()&&!await guard.discard('Discard your caption changes?')){drag(0,true);return;}
+    guard=null;
+    sliding=true;
+    const width=stage.clientWidth+gap;
+    setPeek(entry,step);
+    if(!peek.style.transform)peek.style.transform='translateX('+step*width+'px)';
+    void peek.offsetWidth;
+    media.classList.add('album-media-spring');peek.classList.add('album-media-spring');
+    media.style.transform='translateX('+(-step*width)+'px)';peek.style.transform='translateX(0)';
+    await wait(220);
+    media.style.visibility='hidden';
+    const shown=await show(next);
+    media.style.visibility='';
+    sliding=false;
+    if(!shown){queued=0;clearPeek();drag(0,true);return;}
+    if(queued){const step=Math.sign(queued);queued-=step;clearPeek();void move(step);return;}
+    queued=0;
+    // The peek stays over the new item until it has drawn, so the swap cannot flash.
+    await Promise.race([shown.ready,wait(700)]);
+    if(!sliding)clearPeek();
   }
   // Save to Photos: the share sheet opens on the tap when the file is ready; otherwise the tap
   // fetches it (with progress) and a second tap opens the share sheet.
@@ -256,12 +415,13 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     panel.scrollIntoView({behavior:reduced()?'auto':'smooth',block:'start'});
   }
   function toggleChrome(){dialog.classList.toggle('album-viewer-immersive');}
+  // Neighbouring photos are fetched as files, so moving to them is instant; video posters load for the peek.
   function preload(){
-    for(const offset of [-1,1,2]){
+    for(const offset of [1,-1,2]){
       const neighbour=list()[current+offset];
-      if(!neighbour?.mime.startsWith('image/'))continue;
-      if(library){if(neighbour.size<=photoFetchLimit&&offset!==2)fileFor(neighbour);}
-      else new Image().src=url(album.id,neighbour.id);
+      if(!neighbour)continue;
+      if(neighbour.mime.startsWith('image/')&&neighbour.size<=photoFetchLimit)fileFor(neighbour);
+      else if(thumbOf(neighbour)&&offset!==2)new Image().src=url(album.id,neighbour.id,'?size=thumb');
     }
   }
   // The strip of thumbnails is redrawn only when the list grows or shrinks.
@@ -293,9 +453,9 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     find('[data-info]').setAttribute('aria-pressed',String(showInfo));
   }
   async function show(next){
-    if(guard&&!await guard.discard('Discard your caption changes?')){direction=0;drag(0,true);return;}
+    if(guard&&!await guard.discard('Discard your caption changes?')){direction=0;drag(0,true);return null;}
     const entries=list();
-    if(!entries[next]){direction=0;return;}
+    if(!entries[next]){direction=0;return null;}
     current=next;
     const entry=entries[next];
     find('[data-title]').textContent=entry.caption||entry.name;
@@ -306,10 +466,13 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     download.href=url(album.id,entry.id,'?download=1');download.download=entry.name;
     download.onclick=library?event=>{event.preventDefault();void saveToPhotos(entry);}:null;
     dialog.setAttribute('aria-label',(entry.mime.startsWith('image/')?'Photo':'Video')+' from '+entry.uploader);
-    drawMedia(entry);drawPanel(entry);syncInfo();drawStrip();preload();
+    const ready=drawMedia(entry);drawPanel(entry);syncInfo();drawStrip();
+    // Neighbours load once this item is on screen, so they do not slow it down.
+    void Promise.race([ready,wait(1500)]).then(()=>{if(item()?.id===entry.id&&!closing)preload();});
     if(!wide())body.scrollTo({top:0});
     onRoute?.(entry);
     if(next>=entries.length-3)album.loadMore?.();
+    return {ready};
   }
   async function close(){
     if(closing)return;
@@ -357,6 +520,10 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     const inVideo=event.target.closest('video');
     const arrows={ArrowLeft:[60,0],ArrowRight:[-60,0],ArrowUp:[0,60],ArrowDown:[0,-60]};
     if(arrows[event.key]&&zoom?.zoomed&&!inVideo){event.preventDefault();zoom.pan(...arrows[event.key]);return;}
+    if(player&&!event.target.closest('[data-panel],[data-strip],[data-controls],a')&&(event.key===' '||event.key==='k'||event.key==='K')){event.preventDefault();player.toggle();return;}
+    if(player&&(event.key==='j'||event.key==='J')){event.preventDefault();player.skip(-10);return;}
+    if(player&&(event.key==='l'||event.key==='L')){event.preventDefault();player.skip(10);return;}
+    if(player&&(event.key==='m'||event.key==='M')){event.preventDefault();player.mute();return;}
     if(event.key==='ArrowLeft'&&!inVideo){event.preventDefault();void move(-1);}
     else if(event.key==='ArrowRight'&&!inVideo){event.preventDefault();void move(1);}
     else if(event.key==='Home'&&!inVideo){event.preventDefault();void move(-current);}
@@ -369,7 +536,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   });
   dialog.addEventListener('close',()=>{
     for(const video of media.querySelectorAll('video')){video.pause();video.removeAttribute('src');video.load();}
-    zoom?.destroy();listening.abort();
+    player?.destroy();zoom?.destroy();listening.abort();
     for(const record of files.values()){record.abort.abort();if(record.url)URL.revokeObjectURL(record.url);}
     files.clear();
     dialog.remove();onRoute?.(null);
