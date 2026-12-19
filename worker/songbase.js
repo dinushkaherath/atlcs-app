@@ -187,12 +187,15 @@ export async function songLibrary(url,env={}){
   if(revision!==null&&!revisionPattern.test(revision))throw new RequestError('Invalid catalog revision.',400);
   if(url.searchParams.get('backend')==='1'&&env.SONGBASE_BUCKET){
     try{
-      const head=await env.SONGBASE_BUCKET.head(SONGBASE_KEY),m=metadata(head);
+      // One read: an unchanged catalog drops the body unread.
+      const stored=await env.SONGBASE_BUCKET.get(SONGBASE_KEY),m=metadata(stored);
       if(m){
-        if(revision===m.revision)return json({unchanged:true,backendRevision:m.revision,backendSyncedAt:m.checkedAt,cursor:m.cursor,songCount:m.count});
-        const stored=await env.SONGBASE_BUCKET.get(SONGBASE_KEY);
-        if(stored&&metadata(stored)&&stored.body)return new Response(stored.body,{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
-      }
+        if(revision===m.revision){
+          await stored.body?.cancel?.();
+          return json({unchanged:true,backendRevision:m.revision,backendSyncedAt:m.checkedAt,cursor:m.cursor,songCount:m.count});
+        }
+        if(stored.body)return new Response(stored.body,{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+      }else await stored?.body?.cancel?.();
     }catch{/* Live upstream remains a fallback if R2 cannot be read. */}
   }
   // Legacy devices and initial bootstrap retain the upstream incremental API.

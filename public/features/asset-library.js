@@ -52,7 +52,7 @@ function bindGallery(root){
     seen.add(asset.id);const month=galleryMonth(asset.created);let grid=groups.get(month.key);
     if(!grid){const group=document.createElement('section');group.className='gallery-month';group.innerHTML='<h2>'+esc(month.label)+'</h2><div class="gallery-grid"></div>';groupsRoot.append(group);grid=group.querySelector('.gallery-grid');groups.set(month.key,grid);}
     const url='/api/gallery/'+encodeURIComponent(asset.id),filename=assetFilename(asset),tile=document.createElement('article');tile.className='gallery-tile';tile.dataset.asset=asset.id;
-    tile.innerHTML='<button type="button" class="gallery-thumbnail" aria-label="'+esc((image?'View full-quality ':'Play video ')+asset.title)+'" title="'+esc(asset.title)+'">'+(image?'<img loading="lazy" decoding="async" src="'+esc(url)+'" alt="'+esc(asset.title)+'">':'<video muted playsinline preload="metadata" data-src="'+esc(url)+'#t=0.1" aria-hidden="true"></video><span class="gallery-video-badge" aria-hidden="true">'+icon('play')+'</span>')+'</button><span class="gallery-sr-only">'+esc(asset.title)+'</span>';
+    tile.innerHTML='<button type="button" class="gallery-thumbnail" aria-label="'+esc((image?'View full-quality ':'Play video ')+asset.title)+'" title="'+esc(asset.title)+'">'+(image?'<img loading="lazy" decoding="async" src="'+esc(url)+'?thumb=1" alt="'+esc(asset.title)+'">':'<video muted playsinline preload="metadata" data-src="'+esc(url)+'#t=0.1" aria-hidden="true"></video><span class="gallery-video-badge" aria-hidden="true">'+icon('play')+'</span>')+'</button><span class="gallery-sr-only">'+esc(asset.title)+'</span>';
     grid.append(tile);const button=tile.querySelector('button');
     if(image){const index=photos.length;photos.push({url,button,title:asset.title,filename});button.onclick=()=>openPhoto(index);}else{const preview=tile.querySelector('video');if(thumbnailObserver)thumbnailObserver.observe(preview);else{preview.src=preview.dataset.src;delete preview.dataset.src;}button.onclick=()=>openVideo(asset,button,url,filename);}
   }
@@ -179,11 +179,12 @@ export function bindAssetLibrary(root,{gallery=false}={}){
         const url=base+encodeURIComponent(asset.id)+(trash?'?view=trash':''),article=document.createElement('article');
         const ext=extensions[asset.mime],filename=ext&&!asset.title.toLowerCase().endsWith('.'+ext)?asset.title+'.'+ext:asset.title;article.className='panel asset-card';
         const image=asset.mime.startsWith('image/'),video=asset.mime.startsWith('video/');
-        article.innerHTML=(image?'<button type="button" class="asset-photo" aria-label="View full-quality '+esc(asset.title)+'"><img loading="lazy" src="'+url+'" alt="'+esc(asset.title)+'"></button>':video?'<video controls playsinline preload="none" src="'+url+'"></video>':'<audio controls preload="none" src="'+url+'"></audio>')+
+        article.innerHTML=(image?'<button type="button" class="asset-photo" aria-label="View full-quality '+esc(asset.title)+'"><img loading="lazy" decoding="async" src="'+url+(trash?'&':'?')+'thumb=1" alt="'+esc(asset.title)+'"></button>':video?'<video controls playsinline preload="none" src="'+url+'"></video>':'<audio controls preload="none" src="'+url+'"></audio>')+
           '<h3>'+esc(asset.title)+'</h3>'+(!gallery?'<p class="muted">'+esc(categoryNames(asset,catalog))+' · '+(asset.original?'Stored original':'Stored image')+'</p>':'')+
           (trash?'<p class="muted">'+Math.max(0,Math.ceil((asset.trashedAt+30*86400000-Date.now())/86400000))+' days left · Expires '+esc(new Date(asset.trashedAt+30*86400000).toLocaleString())+'</p>':'')+'<div class="form-actions"><a class="button outline" href="'+url+'" download="'+esc(filename)+'">Download</a>'+
           (trash?'':'<button type="button" class="button outline" data-edit-categories>Edit categories</button>')+(!trash&&data.canCurate&&(image||video)?'<button type="button" class="button outline" data-gallery-toggle>'+ (asset.gallery?'Remove from Gallery':'Add to Gallery')+'</button>':'')+((data.canCurate||!asset.gallery)?(trash?'<button type="button" class="button outline" data-trash-action>Restore</button>':'<button type="button" class="button outline danger" data-trash-action>'+icon('trash')+' Move to Trash</button>'):'')+'</div>';
         if(image)article.querySelector('button').onclick=event=>viewer.open(url,event.currentTarget,asset.title);
+        if(image&&!trash&&base.startsWith('/api/admin/assets/'))savePreview(article.querySelector('img'),asset.id);
         const edit=article.querySelector('[data-edit-categories]');
         if(edit)edit.onclick=()=>editAssetCategories(root,asset,catalog,()=>load());
         const trashAction=article.querySelector('[data-trash-action]');
@@ -272,7 +273,8 @@ export function pickHomeAssets(opener,{limit,excludedIds=[],excludedAssets=[],on
         const existing=excludedAssets.includes(asset.id)||excludedIds.includes(asset.homePhotoId);
         const card=document.createElement('label');
         card.className='panel asset-card home-asset-choice';
-        card.innerHTML='<img loading="lazy" src="/api/admin/assets/'+encodeURIComponent(asset.id)+'" alt=""><span class="check-label"><input type="checkbox"><strong>'+esc(asset.title)+'</strong></span><span class="muted">'+esc(categoryNames(asset,catalog))+(existing?' · Already in Home photos':'')+'</span>';
+        card.innerHTML='<img loading="lazy" decoding="async" src="/api/admin/assets/'+encodeURIComponent(asset.id)+'?thumb=1" alt=""><span class="check-label"><input type="checkbox"><strong>'+esc(asset.title)+'</strong></span><span class="muted">'+esc(categoryNames(asset,catalog))+(existing?' · Already in Home photos':'')+'</span>';
+        savePreview(card.querySelector('img'),asset.id);
         const field=card.querySelector('input');
         field.value=asset.id;field.dataset.existing=String(existing);
         field.onchange=()=>{
@@ -308,4 +310,20 @@ export function renderAssetUpload(view){
     await api('asset-contributions',{method:'POST',body:data});
     form.reset();protection?.saved?.();form.querySelector('[role=status]').textContent='Asset submitted for administrator review.';
   },{lockFields:true});
+}
+// A grid picture wider than a preview is the original: shrink what is already loaded and save it as the preview.
+const previewing=new Set();
+function savePreview(image,id){
+  image.addEventListener('load',()=>{
+    if(image.naturalWidth<=600||previewing.has(id)||previewing.size>=4)return;
+    previewing.add(id);
+    const scale=480/image.naturalWidth,canvas=document.createElement('canvas');
+    canvas.width=480;canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+    canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+    canvas.toBlob(blob=>{
+      if(!blob||blob.size>300_000){previewing.delete(id);return;}
+      fetch('/api/admin/assets/'+encodeURIComponent(id)+'?thumb=1',{method:'PUT',body:blob,headers:{'Content-Type':'image/jpeg'}})
+        .catch(()=>{}).finally(()=>previewing.delete(id));
+    },'image/jpeg',0.8);
+  },{once:true});
 }

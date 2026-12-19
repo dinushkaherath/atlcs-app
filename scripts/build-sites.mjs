@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 const root=resolve('public');
 const types={html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',mjs:'text/javascript; charset=utf-8',
   json:'application/json; charset=utf-8',webmanifest:'application/manifest+json',png:'image/png',jpg:'image/jpeg',pdf:'application/pdf',
-  wasm:'application/wasm',bcmap:'application/octet-stream',pfb:'application/octet-stream',ttf:'font/ttf',icc:'application/octet-stream'};
+  wasm:'application/wasm',bcmap:'application/octet-stream',pfb:'application/octet-stream',ttf:'font/ttf',woff2:'font/woff2',icc:'application/octet-stream'};
 const assets={};
 async function scan(dir) {
   for (const entry of await readdir(dir,{withFileTypes:true})) {
@@ -14,7 +14,7 @@ async function scan(dir) {
     if (entry.isDirectory()) {await scan(file);continue;}
     const ext=entry.name.split('.').at(-1);
     if (!types[ext]) continue;
-    const isBinary=ext==='jpg'||ext==='png'||ext==='pdf';
+    const isBinary=ext==='jpg'||ext==='png'||ext==='pdf'||ext==='woff2';
     const bytes=await readFile(file);
     assets['/'+relative(root,file)]=[types[ext],!isBinary,(isBinary?bytes:gzipSync(bytes)).toString('base64')];
   }

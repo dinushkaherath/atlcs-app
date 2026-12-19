@@ -8,8 +8,12 @@ import {communityLimit} from './rate-limits.js';
 import {recordingType} from './recording-uploads.js';
 
 const trashRetention=30*86400000;
+const thumbKey=id=>'asset-thumb-'+id;
 export async function pruneAssetTrash(db,now=Date.now()){
-  await db.prepare('DELETE FROM asset_library WHERE id IN (SELECT id FROM asset_library WHERE trashed_at<=? ORDER BY trashed_at,id LIMIT 100)').bind(now-trashRetention).run();
+  const expired='SELECT id FROM asset_library WHERE trashed_at<=? ORDER BY trashed_at,id LIMIT 100';
+  // Grid previews go with their asset (queued first; queuing one twice is harmless).
+  await db.prepare(`INSERT OR IGNORE INTO pending_media_deletions(id) SELECT 'asset-thumb-'||id FROM (${expired})`).bind(now-trashRetention).run();
+  await db.prepare(`DELETE FROM asset_library WHERE id IN (${expired})`).bind(now-trashRetention).run();
 }
 
 const missing='Asset not found.';
@@ -49,6 +53,16 @@ export async function assetLibrary(request,env,identity,id,publicGallery=false){
     }else throw new RequestError('Invalid category action.');
     return json({ok:true});
   }
+  // A grid preview made by the manager's browser from the picture it already loaded (480 px JPEG).
+  if(request.method==='PUT'&&id&&!publicGallery&&p.has('thumb')){
+    const row=await db.prepare("SELECT id FROM asset_library WHERE id=? AND trashed_at IS NULL AND mime LIKE 'image/%' AND "+provenance).bind(id,...access).first();
+    if(!row)throw new RequestError(missing,404);
+    if(Number(request.headers.get('content-length'))>300_000)throw new RequestError('Preview too large.',413);
+    const bytes=new Uint8Array(await request.arrayBuffer());
+    if(bytes.length>300_000||bytes[0]!==0xff||bytes[1]!==0xd8||bytes[2]!==0xff)throw new RequestError('Send a JPEG preview.');
+    await bucket.put(thumbKey(id),bytes,{httpMetadata:{contentType:'image/jpeg'}});
+    return json({ok:true});
+  }
   if(request.method==='PUT'&&id&&!publicGallery){
     const body=await payload(request);
     if(body.restore===true){
@@ -80,6 +94,19 @@ export async function assetLibrary(request,env,identity,id,publicGallery=false){
   if(id){
     const row=await db.prepare('SELECT * FROM asset_library WHERE id=? AND '+scope).bind(id,...scopeValues).first();
     if(!row)throw new RequestError(missing,404);
+    // Grids ask for a preview; without one they get the original, marked so the page can make the preview.
+    const preview=p.has('thumb')&&row.mime.startsWith('image/')&&request.method==='GET'&&await bucket?.get(thumbKey(id));
+    if(preview)return new Response(preview.body,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=86400','ETag':preview.httpEtag,
+      'Content-Security-Policy':"default-src 'none'",'X-Content-Type-Options':'nosniff'}});
+    if(p.has('thumb')&&row.mime.startsWith('image/')){
+      const original=await assetOriginal(request,bucket,row);
+      const marked=new Response(original.body,original);
+      marked.headers.set('X-ACS-Thumb','missing');
+      return marked;
+    }
+    return assetOriginal(request,bucket,row);
+  }
+  async function assetOriginal(request,bucket,row){
     if(row.object_key){
       const object=await bucket?.head(row.object_key);
       if(!object)throw new RequestError(missing,404);

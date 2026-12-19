@@ -93,10 +93,6 @@
       launch.searchParams.delete(recoveryParam);
       history.replaceState(history.state,'',launch);
     }
-    const fonts=document.createElement('link');
-    fonts.rel='stylesheet';
-    fonts.href='https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap';
-    document.head.append(fonts);
   }).catch(error=>{
     show('ACS could not open.');
     console.error(error);
