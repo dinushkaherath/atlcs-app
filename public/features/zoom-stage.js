@@ -202,9 +202,11 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
 
   // Trackpad pinch and Ctrl-wheel zoom; two-finger scrolling pans, or moves between items when not zoomed.
   frame.addEventListener('wheel',event=>{
-    if(!fit.w&&zoomable)return;
     if(!zoomable&&(event.ctrlKey||event.metaKey||Math.abs(event.deltaX)<=Math.abs(event.deltaY)))return;
-    event.preventDefault();stopInertia();
+    event.preventDefault();
+    // Before the picture is measured, a swipe still counts (it must not reach the page).
+    if(!fit.w&&zoomable){if(!event.ctrlKey&&!event.metaKey&&Math.abs(event.deltaX)>Math.abs(event.deltaY)){const direction=wheel(event.deltaX);if(direction)onSwipe?.(direction);}return;}
+    stopInertia();
     const point=local(event);
     const unit=event.deltaMode===1?16:event.deltaMode===2?box.h:1;
     if(event.ctrlKey||event.metaKey){zoomAt(scale*Math.exp(-event.deltaY*unit*.01),point.x,point.y);return;}

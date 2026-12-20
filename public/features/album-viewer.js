@@ -424,13 +424,15 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       onTap:()=>toggleChrome()});
     const previewImage=media.querySelector('.album-viewer-preview');
     if(previewImage&&!entry.width)previewImage.onload=()=>zoom?.setSize(previewImage.naturalWidth,previewImage.naturalHeight);
-    let shown;
+    let shown,sharpened;
     const visible=new Promise(resolve=>{shown=resolve;});
+    // The sharp picture is on screen (or could not load): a slide's peek can then be removed unseen.
+    visible.sharp=new Promise(resolve=>{sharpened=resolve;});
     const done=()=>{
       if(previewImage?.complete)refreshPreview(entry,full,previewImage);
       // The display copy is smaller than the original; the zoom limits follow the original's own size.
       if(!entry.width||!full.src.includes('size=display'))zoom?.setSize(entry.width||full.naturalWidth,entry.height||full.naturalHeight);
-      full.classList.add('is-ready');loading?.remove();loading=null;shown();
+      full.classList.add('is-ready');loading?.remove();loading=null;shown();sharpened();
       setTimeout(()=>media.querySelector('.album-viewer-preview')?.remove(),250);
       if(!display)backfill(entry,full);
     };
@@ -438,7 +440,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     full.onerror=()=>{
       // A display copy that fails falls back to the original.
       if(full.src.includes('size=display')){upgraded=true;full.src=original;return;}
-      if(loading)loading.textContent='The original could not load. Try Download original.';shown();
+      if(loading)loading.textContent='The original could not load. Try Download original.';shown();sharpened();
     };
     if(previewImage){previewImage.addEventListener('load',shown,{once:true});previewImage.addEventListener('error',shown,{once:true});}
     if(record&&!cached){
@@ -603,15 +605,19 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     media.style.transform='translateX('+(-step*width)+'px)';peek.style.transform='translateX(0)';
     await wait(220);
     media.style.visibility='hidden';
+    // Under the peek the picture appears without its fade, so removing the peek changes nothing on screen.
+    media.classList.add('album-media-instant');
     const shown=await show(next);
     media.style.visibility='';
     sliding=false;
-    if(!shown){queued=0;clearPeek();drag(0,true);return;}
-    if(queued){const step=Math.sign(queued);queued-=step;clearPeek();void move(step);return;}
+    if(!shown){media.classList.remove('album-media-instant');queued=0;clearPeek();drag(0,true);return;}
+    if(queued){const step=Math.sign(queued);queued-=step;media.classList.remove('album-media-instant');clearPeek();void move(step);return;}
     queued=0;
-    // The peek stays over the new item until it has drawn, so the swap cannot flash.
-    await Promise.race([shown.ready,wait(700)]);
-    if(!sliding)clearPeek();
+    // The peek (the same picture, already sharp) stays over the new item until its sharp picture has drawn,
+    // not just the blurred preview, so the swap cannot be seen. A slow picture shows its preview after 700 ms.
+    await Promise.race([shown.sharp,wait(700)]);
+    await new Promise(requestAnimationFrame);
+    if(!sliding){media.classList.remove('album-media-instant');clearPeek();}
   }
   // Save to Photos: the share sheet opens on the tap when the file is ready; otherwise the tap
   // fetches it (with progress) and a second tap opens the share sheet.
@@ -714,7 +720,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     if(!wide())body.scrollTo({top:0});
     onRoute?.(entry);
     if(next>=entries.length-3)album.loadMore?.();
-    return {ready};
+    return {ready,sharp:ready.sharp??ready};
   }
   async function close(){
     if(closing)return;
@@ -762,6 +768,14 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     if(dialog.classList.contains('album-viewer-fullscreen')){void toggleFullscreen();return;}
     void close();
   });
+  // Sideways trackpad scrolling belongs to the viewer: only the thumbnail strip scrolls sideways. Without this,
+  // the momentum tail that arrives while the next photo is drawn (when the picture is briefly hidden and
+  // misses wheel events) reached the page, which shifted or started the browser's back and forward swipe.
+  dialog.addEventListener('wheel',event=>{
+    if(event.defaultPrevented||event.ctrlKey||Math.abs(event.deltaX)<=Math.abs(event.deltaY))return;
+    if(event.target.closest?.('[data-strip],textarea,input'))return;
+    event.preventDefault();
+  },{passive:false,signal:listening.signal});
   dialog.addEventListener('keydown',event=>{
     if(event.target.closest('textarea,input,select')||event.altKey||event.ctrlKey||event.metaKey)return;
     const inVideo=event.target.closest('video');
