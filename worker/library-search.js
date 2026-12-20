@@ -43,11 +43,20 @@ export async function fileText(env,row){
 // imported ("<name> picture 3.png"), pasted ("Pasted picture 1a2b3c4d.png") or added with Insert photo ("photo-1a2b3c4d.jpg").
 // They are marked as its own, which hides them from folder lists. A photo chosen from the Library keeps its own name and stays listed.
 const madeFor=(picture,owner)=>{
-  const stem=owner.replace(/\.[^.]*$/,'').toLowerCase(),name=picture.toLowerCase();
+  // Spaces are collapsed: a Word file named "Week 10 " gave its pictures two spaces before "picture".
+  const stem=owner.replace(/\.[^.]*$/,'').toLowerCase().replace(/\s+/g,' ').trim(),name=picture.toLowerCase().replace(/\s+/g,' ');
   return name.startsWith(stem+' picture ')||/^pasted picture [0-9a-f]{8}\.\w+$/.test(name)||/-[0-9a-f]{8}\.jpg$/.test(name);
 };
 export async function markPictures(env,row,content){
   if(!['document','presentation'].includes(row.kind)||!content)return;
+  // Copies left from earlier imports ("<name> picture 2 (2).png") are no longer in the document but are kept for its history,
+  // so they are marked too, by name alone.
+  const stem=row.name.replace(/\.[^.]*$/,'').toLowerCase().replace(/\s+/g,' ').trim()+' picture ';
+  const copy=new RegExp('^'+stem.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\d+( \\(\\d+\\))?\\.\\w+$');
+  const {results:left}=await env.DB.prepare(`SELECT id,name FROM staff_library WHERE kind IS NULL AND bytes IS NOT NULL AND attached_to IS NULL AND trashed_at IS NULL
+    AND ifnull(parent,'')=ifnull((SELECT parent FROM staff_library WHERE id=?),'') AND lower(name) LIKE ? ESCAPE '\\'`).bind(row.id,stem.split(' ')[0].replace(/[%_\\]/g,'\\$&')+'%').all();
+  const copies=left.filter(picture=>copy.test(picture.name.toLowerCase().replace(/\s+/g,' '))).map(picture=>picture.id);
+  if(copies.length)await env.DB.prepare(`UPDATE staff_library SET attached_to=? WHERE id IN (SELECT value FROM json_each(?)) AND attached_to IS NULL`).bind(row.id,JSON.stringify(copies)).run();
   const ids=[...new Set([...JSON.stringify(content).matchAll(/(?:acs:|staff\/library\/)([a-f0-9-]{36})/g)].map(match=>match[1]))].filter(each=>each!==row.id).slice(0,500);
   if(!ids.length)return;
   const {results}=await env.DB.prepare(`SELECT id,name FROM staff_library WHERE id IN (SELECT value FROM json_each(?)) AND kind IS NULL AND bytes IS NOT NULL

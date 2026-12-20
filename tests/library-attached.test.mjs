@@ -14,6 +14,10 @@ test("a document's own pictures are marked, hidden from lists, and move and go t
   const pasted=await expect(library('staff','','POST',upload('Pasted picture 1a2b3c4d.png',png.slice(0,15),folder.id)));
   // A photo someone uploaded on its own and then chose with Insert photo stays listed.
   const chosen=await expect(library('staff','','POST',upload('Team photo.png',png.slice(0,14),folder.id)));
+  // A copy left by an earlier import is no longer in the document but is hidden with it; a similar name of someone's own is not.
+  const leftover=await expect(library('staff','','POST',upload('Dive 4 picture 1 (2).png',png.slice(0,13),folder.id)));
+  const spaced=await expect(library('staff','','POST',upload('Dive 4  picture 3.png',png.slice(0,11),folder.id)));
+  const similar=await expect(library('staff','','POST',upload('Dive 4 picture day.png',png.slice(0,12),folder.id)));
   const doc=await expect(library('staff','','POST',{name:'Dive 4',parent:folder.id,kind:'document',
     content:{text:`![](acs:${imported.id})\n\n![](acs:${pasted.id})\n\n![](acs:${chosen.id})`}}));
   await settle();
@@ -22,6 +26,9 @@ test("a document's own pictures are marked, hidden from lists, and move and go t
   assert.equal(owner(imported.id),doc.id);
   assert.equal(owner(pasted.id),doc.id);
   assert.equal(owner(chosen.id),null);
+  assert.equal(owner(leftover.id),doc.id);
+  assert.equal(owner(similar.id),null);
+  assert.equal(owner(spaced.id),doc.id);
   assert.equal((await listed(library,imported.id)).attached,1);
   assert.equal((await listed(library,chosen.id)).attached,0);
   // A picture pasted into an open document says which document it is for.
