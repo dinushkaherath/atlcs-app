@@ -129,7 +129,7 @@ export function renderReelComposer(view,tracks,onShare,closeHref='#glimmers') {
       share.id=id;draft=null;
       await onShare();
       return 'Glimmer shared.';
-    },{scope:'glimmer',done:(message,failed)=>{
+    },{scope:'glimmer',route:()=>share.id?'glimmers/'+share.id:'new-glimmer',done:(message,failed)=>{
       // The composer on screen now, if any, opens the new glimmer or offers the draft again.
       const open=composer?.form.isConnected?composer:null;
       if(open){open.submit.disabled=false;open.discard.disabled=false;}

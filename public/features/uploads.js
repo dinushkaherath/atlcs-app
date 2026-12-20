@@ -11,9 +11,10 @@ export const uploadsRunning=()=>[...jobs].some(job=>job.running);
 // Starts an upload. `work({signal,progress})` does it and returns the message to show when it ends; `progress(text,percent)`
 // reports where it is. `scope` names the page it belongs to ("library", "albums" and so on); `follow(scope,element)` on that
 // page shows its progress there instead of in the tray. `done(message,error)` runs when it ends, wherever the person is.
-export function startUpload(label,work,{scope,done}={}){
+// `route` (an address, or a function giving one) is where a press on its tray row goes; by default the page it started on.
+export function startUpload(label,work,{scope,done,route=location.hash}={}){
   const controller=new AbortController();
-  const job={id:++seq,label,scope,text:label,percent:null,running:true,failed:false,controller,follower:followers.get(scope)??null,message:''};
+  const job={id:++seq,label,scope,text:label,percent:null,running:true,failed:false,controller,follower:followers.get(scope)??null,message:'',route};
   jobs.add(job);
   const progress=(text,percent=null)=>{job.text=text;job.percent=percent;paint(job);};
   job.promise=(async()=>{
@@ -111,6 +112,11 @@ function draw(){
     tray.onclick=async event=>{
       const row=event.target.closest('[data-upload]'),job=[...jobs].find(each=>String(each.id)===row?.dataset.upload);
       if(!job)return;
+      if(event.target.closest('[data-open]')){
+        const route=String((typeof job.route==='function'?job.route():job.route)||'').replace(/^#?/,'#');
+        if(route!=='#'&&route!==location.hash)location.hash=route;
+        return;
+      }
       // An upload can take minutes, so the X asks before stopping it; the upload may have ended while the question was open.
       if(event.target.closest('[data-cancel]')&&job.running&&await confirmAction('Cancel this upload? '+job.label+' stops, and files not yet uploaded are not saved.',{label:'Cancel upload',danger:true})&&job.running)job.controller.abort(new Error('Upload cancelled.'));
       if(event.target.closest('[data-dismiss]')){jobs.delete(job);draw();}
@@ -121,7 +127,8 @@ function draw(){
   list.replaceChildren(...shown.map(job=>{
     const row=document.createElement('li');
     row.dataset.upload=job.id;
-    row.innerHTML=`<span class="upload-tray-icon" aria-hidden="true">${icon('upload')}</span><span class="upload-tray-text"><span data-text role="status"></span><progress max="100" aria-label="Upload progress"></progress></span>
+    // Pressing the row opens the page the upload belongs to.
+    row.innerHTML=`<button type="button" class="upload-tray-open" data-open title="Go to ${esc(job.label)}"><span class="upload-tray-icon" aria-hidden="true">${icon('upload')}</span><span class="upload-tray-text"><span data-text role="status"></span><progress max="100" aria-label="Upload progress"></progress></span></button>
       ${iconButton('x','Cancel '+job.label,{attributes:'data-cancel'})}${iconButton('x','Dismiss',{attributes:'data-dismiss hidden'})}`;
     return row;
   }));

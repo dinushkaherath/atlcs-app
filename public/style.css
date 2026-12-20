@@ -722,6 +722,8 @@ dialog.album-viewer .button.primary:disabled{background:#ffffff40;border-color:t
 .upload-tray{position:absolute;bottom:calc(var(--acs-content-bottom) + 12px);right:17px;z-index:var(--acs-layer-notice);border-radius:12px;padding:6px 6px 6px 12px;width:min(calc(100vw - 34px),360px);box-shadow:0 5px 16px #0003}
 .upload-tray ul{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:40vh;overflow:auto}
 .upload-tray li{display:flex;align-items:center;gap:10px;min-height:44px}
+.upload-tray-open{flex:1;min-width:0;display:flex;align-items:center;gap:10px;min-height:44px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:8px}
+.upload-tray-open:hover [data-text]{text-decoration:underline}
 .upload-tray-icon svg{width:20px;height:20px;color:var(--accent,currentColor)}
 .upload-tray-text{flex:1;min-width:0;display:grid;gap:4px;font-size:.9rem}
 .upload-tray-text [data-text]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

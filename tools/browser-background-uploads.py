@@ -50,8 +50,11 @@ def f(page,base,ids,out):
         expect(g).to_have_url(base+'/#home');expect(tray).to_be_visible();expect(tray).to_contain_text('Uploading 1 of 1 · Minutes'+n+'.txt')
         g.screenshot(path=out/('tray-%d.png'%width))
         box=tray.bounding_box();assert box['x']>=0 and box['x']+box['width']<=width,box
-        release();expect(tray).to_contain_text('Upload complete.',timeout=10000)
-        g.goto(folder);expect(row('Minutes'+n+'.txt').first).to_be_visible(timeout=20000)
+        # Pressing the tray row goes back to the folder the upload started in, which shows it again.
+        tray.locator('[data-open]').first.click();expect(g).to_have_url(folder);expect(tray).to_be_hidden()
+        expect(status).to_contain_text('Uploading 1 of 1 · Minutes'+n+'.txt');expect(leave).to_have_count(0)
+        release();expect(status).to_contain_text('Upload complete.',timeout=10000)
+        expect(row('Minutes'+n+'.txt').first).to_be_visible(timeout=20000)
         # Cancel stops it: nothing is made.
         send('Cancel me'+n+'.txt')
         g.evaluate("location.hash='#home'");leave.get_by_role('button',name='Cancel upload').click()
