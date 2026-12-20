@@ -558,6 +558,13 @@ dialog.album-viewer-immersive,dialog.album-viewer-fullscreen{background:#000}
 .album-viewer-details div{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px;padding:9px 0;border-bottom:1px solid var(--viewer-line)}
 .album-viewer-details dt{color:var(--viewer-muted);font-size:.84rem}
 .album-viewer-details dd{margin:0;font-size:.9rem;overflow-wrap:anywhere}
+/* Buttons on the dark viewer: outlines are see-through with light text, primary buttons are white. */
+dialog.album-viewer .button.outline{background:transparent;color:inherit;border-color:var(--viewer-line)}
+dialog.album-viewer .button.outline:hover{background:#ffffff12}
+dialog.album-viewer .button.outline.danger{color:#ff8a80;border-color:#ff8a8055}
+dialog.album-viewer .button.primary{background:#fff;color:#111;border-color:#fff}
+dialog.album-viewer .button.primary:hover{background:#e9e9ec}
+dialog.album-viewer .button.primary:disabled{background:#ffffff40;border-color:transparent;color:#111}
 .album-viewer-actions{display:flex;flex-direction:column;gap:8px}
 .album-viewer-actions .button{justify-content:flex-start;background:transparent;color:inherit;border-color:var(--viewer-line)}
 .album-viewer-actions .button:hover{background:#ffffff12}
