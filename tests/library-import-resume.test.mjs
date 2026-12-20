@@ -96,3 +96,11 @@ test('without skipping, an import gives repeated names new ones, as before', asy
   assert.deepEqual(fake.posts.map(body=>body.name).sort(),['a (2).pdf','a (3).pdf']);
   assert.equal(report.existing,0);
 });
+
+test('a Google folder import sends each folder’s Google link along with it', async()=>{
+  const fake=fakeLibrary();
+  const sources=new Map([['Trip','https://drive.google.com/drive/folders/1gjTjI2kakb_JRRw0GLUerp3p5Y9mirTl'],['Trip/New','https://drive.google.com/drive/folders/1aaaaaaaaaaaaaaaaaaaaaaaa']]);
+  await withFetch(fake.fetch,()=>importFiles([drive('Trip/New/a.pdf')],{parent:null,convert:false,names:()=>[],maxFile:25e6,sources}));
+  const folders=fake.posts.filter(body=>!body.google).map(body=>[body.name,body.source]);
+  assert.deepEqual(folders,[['Trip',sources.get('Trip')],['New',sources.get('Trip/New')]]);
+});

@@ -8,12 +8,21 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // Uploads one file. Small files go in one request; larger ones in parts, three at a time.
 // An interrupted large upload resumes from the parts already sent when the same file is chosen again.
 // With `drive` (an administrator connected Google Drive), files over the simple limit go to Drive instead.
-export async function uploadFile(file,{parent=null,name=file.name,signal,progress=()=>{},maxFile,maxLarge,drive=null}){
+// `source` is the Google link the file was imported from, kept with it.
+export async function uploadFile(file,{source=null,...options}){
+  const result=await sendFile(file,{...options,source});
+  // A file sent in parts is made at the end, so its source is recorded after it.
+  if(source&&file.size>options.maxFile&&result?.id)
+    await api(path+'/'+result.id,jsonRequest('PUT',{action:'source',link:source})).catch(()=>{});
+  return result;
+}
+async function sendFile(file,{parent=null,name=file.name,signal,progress=()=>{},maxFile,maxLarge,drive=null,source=null}){
   if(!file.size)throw new Error('Choose a nonempty file.');
   if(file.size<=maxFile){
     const body=new FormData();
     body.set('file',name===file.name?file:new File([file],name,{type:file.type}));
     if(parent)body.set('parent',parent);
+    if(source)body.set('source',source);
     return api(path,{method:'POST',body,signal});
   }
   if(drive?.connected)return driveUpload(file,{parent,name,signal,progress,max:drive.max});

@@ -43,6 +43,13 @@ export const linkFor=({type,id,key})=>{
   return 'https://docs.google.com/'+(exports[type]?.path??'forms')+'/d/'+id+'/edit'+suffix;
 };
 
+// The Google link an imported item came from, written the same way every time, or null.
+export function sourceLink(value){
+  if(typeof value!=='string'||value.length>2000)return null;
+  const link=googleLink(value);
+  return link?linkFor(link):null;
+}
+
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
 const decode=text=>text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,(all,code)=>code[0]==='#'
   ?String.fromCodePoint(code[1].toLowerCase()==='x'?parseInt(code.slice(2),16):Number(code.slice(1)))

@@ -12,7 +12,7 @@ import {indexItem,searchText} from './library-search.js';
 import {readUploadForm} from './media-files.js';
 import {libraryUpload,maxLarge,maxDrive} from './library-uploads.js';
 import {saveFormSettings} from './library-forms.js';
-import {googleImport,googleCopy,googleLink} from './library-google.js';
+import {googleImport,googleCopy,googleLink,sourceLink} from './library-google.js';
 import {driveSettings,driveConfigured,driveDownload,isDriveKey,isRefKey,refPrefix} from './library-drive.js';
 import {auditActions,canAudit,checkQuota,held,organize,organizeActions,policyInfo,recordView,savePolicy,thumbnail} from './library-organize.js';
 
@@ -20,6 +20,9 @@ const maxFile=25_000_000;
 // Types that share another type's storage and saving. `format` tells them apart.
 const storedAs={text:'document',schedule:'spreadsheet',link:'spreadsheet',shortcut:'spreadsheet'};
 const key=id=>'staff-library-'+id;
+// Remembers the Google link an item was imported from, once the item exists (see library_sources).
+const linkSource=(db,item,link,now)=>db.prepare(`INSERT INTO library_sources(file_id,link,linked_at) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM staff_library WHERE id=?)
+  ON CONFLICT(file_id) DO UPDATE SET link=excluded.link`).bind(item,link,now,item);
 const missing=()=>{throw new RequestError('Library item unavailable.',404);};
 function nameOf(value){
   const name=typeof value==='string'?value.trim().normalize('NFC'):'';
@@ -268,11 +271,11 @@ async function operate(request,env,identity,id,ctx,tokens){
     const listing=!['people','policy','q','activity','editing','drive'].some(key=>params.has(key));
     const listQuery=()=>query(`SELECT l.id,l.parent,l.name,coalesce(l.format,l.kind) AS kind,l.bytes,l.created_at,l.modified_at,l.trashed_at,l.revision,
       CASE WHEN l.format='link' THEN l.content->>'url' END AS link,CASE WHEN l.object_key LIKE 'gdrive-ref:%' THEN substr(l.object_key,12) END AS drive_ref,CASE WHEN l.format='shortcut' THEN l.content->>'target' END AS target,
-      l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
+      src.link AS source,l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
       p.name AS modified_by,p.user_id AS modified_by_id,
       l.staff_access,l.link_access,l.link_token,EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id) AS has_shares,
       EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id AND s.user_id=?) AS shared_with_me
-      FROM staff_library l LEFT JOIN profiles p ON p.user_id=coalesce(l.modified_by,CASE WHEN l.modified_at IS NULL THEN l.creator END)
+      FROM staff_library l LEFT JOIN library_sources src ON src.file_id=l.id LEFT JOIN profiles p ON p.user_id=coalesce(l.modified_by,CASE WHEN l.modified_at IS NULL THEN l.creator END)
       ORDER BY l.bytes IS NOT NULL,l.name,l.id`,identity.userId,identity.userId,identity.userId).all();
     // The list is read alongside who may see what, not after it.
     const early=listing?listQuery():null;
@@ -299,6 +302,8 @@ async function operate(request,env,identity,id,ctx,tokens){
         if(!access?.role)continue;
         const {staff_access,link_access,link_token,has_shares,shared_with_me,labels,...rest}=row;
         rest.labels=labels?JSON.parse(labels):[];
+        // Where it was imported from is for the people who can update it.
+        if(!atLeast(access.role,'editor'))rest.source=null;
         // Something shared from inside a folder this person cannot open starts its own tree.
         const hidden=rest.parent&&!roles.get(rest.parent)?.role;
         out.push({...rest,parent:hidden?null:rest.parent,shared_root:hidden?1:0,role:access.role,editable:atLeast(access.role,'editor')?1:0,
@@ -383,11 +388,14 @@ async function operate(request,env,identity,id,ctx,tokens){
     if(!identity.email)throw new RequestError('Sign in to add to the Library.',401);
     requireFolder(identity,parent&&await itemRole(db,identity,parent,tokens),parent);
     const item=crypto.randomUUID();
+    // Items imported from a Google link keep it, so files made from Google files can be updated from them later.
+    const source=sourceLink(upload?form.get('source'):body.source??body.google);
     if(reference){
       const now=Date.now();
       const result=await save(db,query(`INSERT INTO staff_library(id,parent,name,bytes,creator,created_at,object_key)
         SELECT ?,?,?,?,?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL)`,
-        item,parent,name,reference.size,user,now,refPrefix+reference.id,parent,parent),logCreated(db,user,item,name,'import',now));
+        item,parent,name,reference.size,user,now,refPrefix+reference.id,parent,parent),logCreated(db,user,item,name,'import',now),
+        ...(source?[linkSource(db,item,source,now)]:[]));
       if(!result.meta.changes)throw new RequestError('The folder changed. Refresh the Library.',409);
       return json({id:item,name});
     }
@@ -431,7 +439,7 @@ async function operate(request,env,identity,id,ctx,tokens){
         SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL))
           AND (? IS NULL OR (SELECT coalesce(sum(bytes),0) FROM (SELECT coalesce(packed_bytes,bytes) AS bytes FROM staff_library WHERE (kind IS NULL AND bytes IS NOT NULL OR object_key IS NOT NULL) AND coalesce(object_key,'') NOT LIKE 'gdrive%' GROUP BY coalesce(object_key,id)))<=?)`,
         item,parent,name,bytes,user,now,storedAs[kind]??kind,storedAs[kind]?kind:null,pack.packed?null:content,digest,objectKey,pack.packed?.byteLength??null,parent,parent,capacity,capacity),
-        logCreated(db,user,item,name,file?'upload':imported?'import':'create',now));
+        logCreated(db,user,item,name,file?'upload':imported?'import':'create',now),...(source?[linkSource(db,item,source,now)]:[]));
       if(!result.meta.changes)throw new RequestError('The folder or available storage changed. Refresh the Library.',409);
     }catch(error){
       if(objectKey===key(item)||pack.packed)await bucket.delete(objectKey);
@@ -446,6 +454,15 @@ async function operate(request,env,identity,id,ctx,tokens){
     const body=await payload(request,100000),{action}=body,ids=id?[id]:body.ids;
     if(action==='share'&&id)return shareItem(env,identity,id,ctx,body,tokens);
     if(action==='policy')return savePolicy(db,identity,body);
+    // Records where a file uploaded in parts was imported from (a single request records it as it creates the file).
+    if(action==='source'&&id){
+      if(!identity.email)throw new RequestError('Sign in to change Library items.',401);
+      requireRole(await itemRole(db,identity,id,tokens),'editor');
+      const link=sourceLink(body.link);
+      if(!link)throw new RequestError('Use a Google Drive, Docs, Sheets or Slides link.');
+      await linkSource(db,id,link,Date.now()).run();
+      return json({source:link});
+    }
     if(!Array.isArray(ids)||!ids.length||ids.length>1000||ids.some(value=>typeof value!=='string'||!/^[a-f0-9-]{36}$/.test(value)))
       throw new RequestError('Choose between 1 and 1,000 items.');
     if(!identity.email)throw new RequestError('Sign in to change Library items.',401);

@@ -226,14 +226,16 @@ export async function nativeFile(request,env,identity,file,ctx,access={role:'edi
   const {objectKey,packed}=await packContent(encoded,bytes);
   const modified=Date.now(),user=identity.userId;
   // A link has no autosave, so every earlier address is worth keeping.
-  const keeping=upload||kind==='link'||Boolean(version&&file.revision)||needsVersion(file,user,bytes,modified);
+  // Updating from the Google file it came from replaces everything, so the file as it was is kept too.
+  const keeping=upload||kind==='link'||Boolean(version&&file.revision)||body.refresh===true||needsVersion(file,user,bytes,modified);
   const delta=(packed?.byteLength??bytes)-(keeping?0:file.packed_bytes??(objectKey?0:file.bytes));
   if(delta>0)await checkCapacity(env,delta,ctx);
   if(packed)await env.MEDIA_BUCKET.put(objectKey,packed);
   // Never overwrite an existing object. Only the winning revision may retire it.
   const results=await db.batch([...(keeping?[keepVersion(db,file,modified)]:[]),db.prepare(`UPDATE staff_library SET kind=coalesce(kind,'document'),format=CASE WHEN kind IS NULL THEN 'text' ELSE format END,digest=NULL,content=?,bytes=?,object_key=?,packed_bytes=?,edit_op=?,modified_at=?,modified_by=?,edited_at=?,edited_by=?,revision=revision+1
     WHERE id=? AND revision=? AND trashed_at IS NULL`).bind(objectKey?null:encoded,bytes,objectKey,packed?.byteLength??null,op,modified,user,modified,user,file.id,file.revision),
-    version?logReverted(db,user,file.id,version.edited_at,modified):logEdited(db,user,file.id,modified)]);
+    version?logReverted(db,user,file.id,version.edited_at,modified):logEdited(db,user,file.id,modified),
+    ...(body.refresh===true?[db.prepare('UPDATE library_sources SET updated_at=? WHERE file_id=?').bind(modified,file.id)]:[])]);
   if(!results[Number(keeping)].meta.changes){
     if(objectKey)await env.MEDIA_BUCKET.delete(objectKey);
     conflict();

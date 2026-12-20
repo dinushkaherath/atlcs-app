@@ -71,7 +71,8 @@ async function uploadPictures(pictures,stem,{parent,signal,upload,notes}){
 // `convert` turns Office and CSV files into Library files; otherwise they are uploaded as they are.
 // `parallel` files are imported at once. With `skipExisting`, a file whose name is already in a folder that
 // was there before this import is left alone, so importing the same folder again finishes an earlier import.
-export async function importFiles(files,{parent,convert=true,signal,progress=()=>{},names=()=>[],maxFile,maxLarge,drive=null,skipExisting=false,parallel=1}){
+// `sources` maps a folder path inside the import ("A/B") to the Google folder link it came from.
+export async function importFiles(files,{parent,convert=true,signal,progress=()=>{},names=()=>[],maxFile,maxLarge,drive=null,skipExisting=false,parallel=1,sources=null}){
   const report={created:[],folders:0,links:0,failed:[],notes:[],existing:0};
   const takenIn=new Map();
   const taken=(folder,kind)=>{
@@ -88,10 +89,10 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
       catch(error){if(error.status!==409||attempt>4){set.delete(lower);throw error;}}
     }
   }
-  const upload=(file,folder,stop)=>named(taken(folder,null),file.name,name=>uploadFile(file,{parent:folder,name,signal:stop,maxFile,maxLarge,drive,
+  const upload=(file,folder,stop,source=null)=>named(taken(folder,null),file.name,name=>uploadFile(file,{parent:folder,name,signal:stop,maxFile,maxLarge,drive,source,
     progress:percent=>{if(file.size>maxFile)progress('Uploading '+name+' · '+percent+'%');}}));
-  const create=(entry,folder)=>named(taken(folder,entry.kind),entry.name.slice(0,170),name=>
-    api(path,{...jsonRequest('POST',{name,parent:folder,kind:entry.kind,...(entry.url?{url:entry.url}:{content:entry.content})}),signal}));
+  const create=(entry,folder,source=null)=>named(taken(folder,entry.kind),entry.name.slice(0,170),name=>
+    api(path,{...jsonRequest('POST',{name,parent:folder,kind:entry.kind,...(entry.url?{url:entry.url}:{content:entry.content}),...(source?{source}:{})}),signal}));
   // Folders this import made, whose contents are all new.
   const fresh=new Set(),folders=new Map();
   function folderFor(dirs){
@@ -105,7 +106,8 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
           const existing=fresh.has(current)?null:names(current,'folder',true).find(row=>row.name.toLowerCase()===name.toLowerCase());
           if(existing)return existing.id;
           const set=taken(current,'folder');
-          const result=await api(path,{...jsonRequest('POST',{name:freeName(name,set),parent:current}),signal});
+          const source=sources?.get(key);
+          const result=await api(path,{...jsonRequest('POST',{name:freeName(name,set),parent:current,...(source?{source}:{})}),signal});
           set.add(name.toLowerCase());fresh.add(result.id);report.folders++;
           return result.id;
         });
@@ -131,25 +133,25 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
     // Large Google photos and videos used to arrive as links, and now as files that may have gained an extension.
     return held.get(kind).has(expected)||!kind&&google&&(held.get('link').has(expected)||!ext&&['.mov','.mp4','.webm','.jpg','.png','.heic'].some(add=>held.get(null).has(expected+add)));
   }
-  async function one(name,read,folder,label){
+  async function one(name,read,folder,label,source=null){
     try{
       if(convert&&officeKind(name)){
         const bytes=await read();
         for(const entry of await convertFile(name,bytes,{parent:folder,signal,upload:(file,at,stop)=>upload(file,at,stop??signal)})){
-          const result=await create(entry,folder);
+          const result=await create(entry,folder,source);
           report.created.push({id:result.id,name:result.name,revision:0});
           if(entry.notes.length)report.notes.push(result.name+': '+[...new Set(entry.notes)].join(', '));
         }
       }else{
         const bytes=await read();
-        const result=await upload(new File([bytes],name.split('/').pop()),folder,signal);
+        const result=await upload(new File([bytes],name.split('/').pop()),folder,signal,source);
         report.created.push({id:result.id,name:result.name,revision:0});
       }
     }catch(error){if(signal?.aborted)throw error;report.failed.push(label+' — '+error.message);}
   }
-  async function linkTo(url,name,folder,label){
+  async function linkTo(url,name,folder,label,source=null){
     try{
-      const result=await create({kind:'link',name,url},folder);
+      const result=await create({kind:'link',name,url},folder,source);
       report.created.push({id:result.id,name:result.name,revision:0});report.links++;
     }catch(error){if(signal?.aborted)throw error;report.failed.push(label+' — '+error.message);}
   }
@@ -161,7 +163,7 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
         if(!result.google_link){report.created.push({id:result.id,name:result.name,revision:0});return;}
         // Older Workers answer a large photo or video with a link to make.
         taken(folder,null).delete(result.name.toLowerCase());
-        return linkTo(result.google_link.link,name,folder,label);
+        return linkTo(result.google_link.link,name,folder,label,file.link);
       }catch(error){
         if(signal?.aborted)throw error;
         // Too large for one request: download it here and upload it in parts.
@@ -170,8 +172,9 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
     }
     let got;
     try{got=await file.google();}catch(error){if(signal?.aborted)throw error;report.failed.push(label+' — '+error.message);return;}
-    if(got.url)return linkTo(got.url,name,folder,label);
-    return one(name,async()=>got.bytes,folder,label);
+    const source=file.link??file.source??null;
+    if(got.url)return linkTo(got.url,name,folder,label,source);
+    return one(name,async()=>got.bytes,folder,label,source);
   }
   // Every file to import, with the folders it goes in.
   const tasks=[];
@@ -193,7 +196,7 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
       const parts=(file.relativePath||file.webkitRelativePath||file.name).split('/').filter(Boolean),name=parts.at(-1),label=parts.join('/');
       tasks.push({name,dirs:parts.slice(0,-1),label,google:Boolean(file.google),run:folder=>file.google
         ?fromGoogle(file,name,folder,label)
-        :one(name,async()=>{const bytes=new Uint8Array(await file.arrayBuffer());if(tabbed.has(file))tabbed.set(bytes,tabbed.get(file));return bytes;},folder,label)});
+        :one(name,async()=>{const bytes=new Uint8Array(await file.arrayBuffer());if(tabbed.has(file))tabbed.set(bytes,tabbed.get(file));return bytes;},folder,label,file.source??null)});
     }
   }
   let next=0,done=0;
@@ -273,12 +276,15 @@ export async function googleFiles(found,{recursive,signal,progress=()=>{}}){
     const got=await googleBytes(found.link,signal);
     const file=got.url?{name:got.name,relativePath:got.name,size:0,google:async()=>got}:new File([got.bytes],got.name);
     if(tabbed.has(got.bytes))tabbed.set(file,tabbed.get(got.bytes));
-    return {files:[file],skipped:[]};
+    // Kept with the Library file, so it can be updated from Google later.
+    file.source=found.link;
+    return {files:[file],skipped:[],folders:new Map()};
   }
-  const files=[],skipped=[],seen=new Set();
+  const files=[],skipped=[],seen=new Set(),folders=new Map();
   async function walk(folder,trail){
     if(seen.has(folder.link))return;
     seen.add(folder.link);
+    folders.set(trail.join('/'),folder.link);
     for(const item of folder.items){
       if(signal?.aborted)return;
       if(item.type==='folder'){
@@ -296,5 +302,19 @@ export async function googleFiles(found,{recursive,signal,progress=()=>{}}){
   }
   progress('Reading '+found.name+'…');
   await walk(found,[found.name]);
-  return {files,skipped};
+  return {files,skipped,folders};
+}
+
+// What a Library file made from a Google file holds now: the file is downloaded and converted again,
+// with its tabs and pictures. `upload` stores each picture beside it, as an import does.
+export const updatable=new Set(['document','spreadsheet','presentation']);
+export async function googleSource(link,kind,name,{parent,signal,upload}){
+  if(!updatable.has(kind))throw new Error('Only documents, spreadsheets and presentations can be updated from Google Drive.');
+  const got=await googleBytes(link,signal);
+  if(!got.bytes)throw new Error('Google Drive keeps this as a link, so it cannot be copied into the Library.');
+  // Keep Google's own extension when it is a different file of the same kind, such as a CSV.
+  const file=officeKind(got.name||'')===kind?baseName(name)+'.'+got.name.split('.').pop():baseName(name)+googleExt[kind];
+  const [entry]=await convertFile(file,got.bytes,{parent,signal,upload});
+  if(!entry||entry.kind!==kind)throw new Error('The Google file is no longer a '+(kind==='document'?'document':kind)+'.');
+  return entry;
 }

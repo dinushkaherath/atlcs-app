@@ -617,6 +617,8 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       hear?null:{label:guest?'Share link':'Share…',note:guest?'':row.editable?'People, staff access and links':'See who has access',icon:icon('share'),run:()=>share(row,anchor.opener??anchor)},
       row.link?{label:'Copy web address',icon:icon('link'),run:()=>navigator.clipboard.writeText(row.link).then(()=>{status.textContent='Web address copied.';},()=>{status.textContent='Could not copy the web address.';})}:null,
       can&&row.link?{label:'Edit link',icon:icon('edit'),run:()=>linkDialog(row)}:null,
+      row.source?{label:'Open in Google Drive',note:'Where it was imported from',icon:icon('link'),run:()=>window.open(row.source,'_blank','noopener')}:null,
+      can&&fromGoogle(row)?{label:'Update from Google Drive',note:'Replaces it with the Google file as it is now',icon:icon('refresh'),run:wrap(()=>updateFromGoogle([row]))}:null,
       can?{label:'Rename',icon:icon('edit'),run:()=>nameDialog(row)}:null,
       can?{label:'Move to…',icon:icon('move'),run:()=>moveDialog([row.id])}:null,
       can&&!folder?{label:'Make a copy',icon:icon('copy'),run:wrap(()=>copy(row))}:null,
@@ -644,6 +646,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       {label:starred?'Remove star':'Star',icon:icon('star'),run:wrap(()=>act(starred?'unstar':'star',items))},
       can?{label:'Color…',icon:icon('highlight'),run:()=>colorDialog(dialogs,items,refresh)}:null,
       can?{label:'Labels…',icon:icon('bookmark'),run:()=>labelsDialog(dialogs,items,knownLabels(),refresh)}:null,
+      items.some(row=>row.editable&&fromGoogle(row))?{label:'Update from Google Drive',note:items.filter(row=>row.editable&&fromGoogle(row)).length+' made from Google files',icon:icon('refresh'),run:wrap(()=>updateFromGoogle(items.filter(row=>row.editable&&fromGoogle(row))))}:null,
       me.admin?{label:items.every(row=>row.held_at)?'Release hold':'Place a hold',note:'Keep from deletion',icon:icon('shield'),run:()=>holdDialog(dialogs,items,refresh)}:null,
       ...(can&&items.every(row=>!row.held_at)?['-',{label:'Move to trash',icon:icon('trash'),danger:true,run:wrap(()=>act('trash',items))}]:[])
     ].filter(Boolean),panel);
@@ -834,7 +837,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       const picked=await googleFiles(found,{recursive,signal,progress});
       if(!picked.files.length)return 'Nothing to import.'+(picked.skipped.length?' Not imported: '+picked.skipped.join(' · '):'');
       if(picked.files.length>5000)return 'Choose up to 5,000 files at a time.';
-      return importAll(picked.files,convert,destination,picked.skipped,{signal,progress,skipExisting,parallel:6});
+      return importAll(picked.files,convert,destination,picked.skipped,{signal,progress,skipExisting,parallel:6,sources:picked.folders});
     });
   }
   // Imports files, folders and ZIP archives. With `convert`, Office and CSV files become Library files.
@@ -844,9 +847,9 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     await background(convert?'Importing '+(files.length===1?files[0].name:files.length+' files'):'Uploading '+(files.length===1?files[0].name:files.length+' files'),
       ({signal,progress})=>importAll(files,convert,destination,skipped,{signal,progress}));
   }
-  async function importAll(files,convert,destination,skipped,{signal,progress,skipExisting=false,parallel=1}){
+  async function importAll(files,convert,destination,skipped,{signal,progress,skipExisting=false,parallel=1,sources=null}){
     const {importFiles}=await import('./library-import.js');
-    const result=await importFiles(files,{parent:destination,convert,maxFile:data.maxFile,maxLarge:data.maxLarge,drive:data.drive,names:usedNames,signal,skipExisting,parallel,
+    const result=await importFiles(files,{parent:destination,convert,maxFile:data.maxFile,maxLarge:data.maxLarge,drive:data.drive,names:usedNames,signal,skipExisting,parallel,sources,
       progress:message=>progress(message)});
     // What was made before a cancel stays, and can be undone.
     if(result.created.length)rememberFiles(me.user,(convert?'Imported · ':'Uploaded · ')+(result.created.length===1?result.created[0].name:result.created.length+(result.links?' items':' files')),result.created,{action:'trash'},{action:'restore'},true);
@@ -859,6 +862,48 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const failed=[...skipped,...result.failed];
     if(failed.length)parts.push('Not imported: '+failed.join(' · '));
     return parts.join(' ');
+  }
+  // Library files made from a Google Doc, Sheet, Slides presentation or Office file in Drive can be updated from it.
+  const fromGoogle=row=>Boolean(row.source)&&['document','spreadsheet','presentation'].includes(row.kind);
+  // Downloads each Google file again and saves it over the Library file. The file as it was stays in its version history.
+  async function updateFromGoogle(rows){
+    const named=rows.length===1?'“'+rows[0].name+'”':rows.length+' files';
+    if(!await confirmAction('Replace '+named+' with '+(rows.length===1?'its Google file':'their Google files')+' as '+(rows.length===1?'it is':'they are')+' now, including tabs and pictures? Changes made here since the import are replaced; version history keeps '+(rows.length===1?'the file':'each file')+' as it is now.',{label:'Update'}))return;
+    await background(rows.length===1?'Updating '+rows[0].name:'Updating '+rows.length+' files from Google Drive',async({signal,progress})=>{
+      const {googleSource}=await import('./library-import.js');
+      const updated=[],failed=[],notes=[];
+      for(const [index,row] of rows.entries()){
+        if(signal.aborted)break;
+        progress('Updating '+(index+1)+' of '+rows.length+' · '+row.name);
+        try{
+          const entry=await googleSource(row.source,row.kind,row.name,{parent:row.parent,signal,upload:(file,folder)=>pictureFor(file,folder,signal)});
+          const save=revision=>api(path+'/'+row.id,{...jsonRequest('PATCH',{revision,content:entry.content,refresh:true}),signal});
+          // Someone saved it since the list loaded: save over the latest revision, which version history keeps.
+          await save(row.revision).catch(async error=>{
+            if(error.status!==409)throw error;
+            return save((await api(path+'/'+row.id+'?edit=1',{signal})).revision);
+          });
+          updated.push(row.name);
+          if(entry.notes.length)notes.push(row.name+': '+[...new Set(entry.notes)].join(', '));
+        }catch(error){if(signal.aborted)break;failed.push(row.name+' — '+error.message);}
+      }
+      if(signal.aborted)throw signal.reason;
+      return [updated.length?'Updated '+(updated.length===1?'“'+updated[0]+'”':updated.length+' files')+' from Google Drive.':'',
+        notes.length?'Changed to fit: '+notes.join(' · '):'',failed.length?'Not updated: '+failed.join(' · '):''].filter(Boolean).join(' ');
+    });
+  }
+  // A picture already beside the file with the same name and size is used again rather than copied a second time.
+  async function pictureFor(file,folder,signal){
+    const same=usedNames(folder,null,true).find(row=>row.name.toLowerCase()===file.name.toLowerCase()&&row.bytes===file.size);
+    if(same)return {id:same.id};
+    const taken=usedNames(folder,null);
+    for(let attempt=0;;attempt++){
+      const body=new FormData();
+      body.set('file',new File([file],freeName(file.name,taken),{type:file.type}));
+      if(folder)body.set('parent',folder);
+      try{return await api(path,{method:'POST',body,signal});}
+      catch(error){if(error.status!==409||attempt>4)throw error;taken.push(body.get('file').name);}
+    }
   }
   async function convertRow(row){
     const {convertFile}=await import('./library-import.js');
