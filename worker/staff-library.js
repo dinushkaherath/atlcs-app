@@ -63,8 +63,10 @@ export async function remotePicture(value,fetcher=fetch){
   throw new RequestError('That picture could not be downloaded.',502);
 }
 // Commit a change together with its history entry.
-async function save(db,statement,entry,...more){
-  try{return (await db.batch([statement,entry,...more]))[0];}
+// `before` runs first in the same write (Replace moves the item using the name to trash there) and is not the result.
+async function save(db,statement,entry,...more){return saveAfter(db,[],statement,entry,...more);}
+async function saveAfter(db,before,statement,...more){
+  try{return (await db.batch([...before,statement,...more]))[before.length];}
   catch(error){
     if(/UNIQUE constraint failed/i.test(error.message))throw new RequestError('Something of the same type already has that name in this folder.',409);
     throw error;
@@ -493,6 +495,34 @@ async function operate(request,env,identity,id,ctx,tokens){
     for(const value of ids)requireRole(roles.get(value),'editor','You can view some of these items but not change them.');
     if(action==='trash'&&await held(db,ids))throw new RequestError('Something here is on hold, so it cannot go to trash.',403);
     if(action==='move'&&(body.parent===null||typeof body.parent==='string'))requireFolder(identity,body.parent&&roles.get(body.parent),body.parent);
+    // Keep both: a move or restore may give chosen items new names (`names`, id → name) in the same write.
+    const names={};
+    if(body.names!=null&&(action==='move'||action==='restore')){
+      if(typeof body.names!=='object'||Array.isArray(body.names))throw new RequestError('Choose valid names.');
+      for(const [key,value] of Object.entries(body.names)){
+        if(!ids.includes(key))throw new RequestError('Choose valid names.');
+        names[key]=nameOf(value);
+      }
+    }
+    // Replace: an item of the same type already using the name where a chosen item goes moves to trash in the same write.
+    // Folders and pictures that belong to a document are never replaced. Earlier Workers ignore `replace` and refuse with 409.
+    let replacing=[];
+    if(body.replace===true&&(action==='move'||action==='rename'||action==='restore')){
+      const {results}=await query(`SELECT DISTINCT x.id,x.name,x.bytes IS NULL AS folder,x.attached_to IS NOT NULL AS attached
+        FROM json_each(?) chosen JOIN staff_library c ON c.id=chosen.value
+        JOIN staff_library x ON ifnull(x.parent,'')=ifnull(CASE WHEN ?='move' THEN ? ELSE c.parent END,'')
+          AND x.name=coalesce(json_extract(?,'$."'||c.id||'"'),?,c.name)
+          AND (x.bytes IS NULL)=(c.bytes IS NULL) AND ifnull(x.kind,'')=ifnull(c.kind,'') AND ifnull(x.format,'')=ifnull(c.format,'')
+        WHERE x.trashed_at IS NULL AND x.id NOT IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(ids),action,action==='move'?body.parent??null:null,JSON.stringify(names),action==='rename'?nameOf(body.name):null,JSON.stringify(ids)).all();
+      for(const row of results){
+        if(row.folder)throw new RequestError('A folder named “'+row.name+'” is already there. Folders are never replaced: keep both or choose another name.',409);
+        if(row.attached)throw new RequestError('“'+row.name+'” belongs to a document, so it cannot be replaced. Keep both or choose another name.',409);
+        requireRole(roles.get(row.id),'editor','You can view “'+row.name+'” but not replace it.');
+      }
+      replacing=results.map(row=>row.id);
+      if(replacing.length&&await held(db,replacing))throw new RequestError('What this would replace is on hold, so it cannot go to trash.',403);
+    }
     // Materialize the full eligibility check before changing any row, even for a bulk move.
     let assignment,condition,checks=[],values=[];
     if(action==='move'){
@@ -544,20 +574,35 @@ async function operate(request,env,identity,id,ctx,tokens){
       for(const owner of owners)inside.push(query(`UPDATE staff_library SET trashed_at=NULL,revision=revision+1 WHERE attached_to=? AND trashed_at=?
         AND EXISTS(SELECT 1 FROM staff_library WHERE id=? AND trashed_at IS NULL)`,owner.id,owner.trashed_at,owner.id));
     }
-    const result=await save(db,query(`WITH RECURSIVE chosen(id) AS (SELECT DISTINCT value FROM json_each(?)),
+    // Which chosen items may change: the same check guards Replace's trash and the change itself.
+    const eligible=`WITH RECURSIVE chosen(id) AS (SELECT DISTINCT value FROM json_each(?)),
       ancestors(id,parent) AS (
         SELECT id,parent FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL
         UNION SELECT p.id,p.parent FROM staff_library p JOIN ancestors a ON p.id=a.parent
       ), allowed AS MATERIALIZED (
         SELECT item.id FROM staff_library item JOIN chosen USING(id)
         WHERE (? IS NULL OR item.revision=(SELECT value FROM json_each(?) WHERE key=item.id)) AND item.trashed_at IS ${action==='restore'?'NOT ':''}NULL AND ${condition}
-      )
+      )`;
+    const eligibleValues=[JSON.stringify(ids),action==='move'?body.parent:null,body.expected==null?null:1,JSON.stringify(body.expected??{}),...checks];
+    // What Replace sends to trash goes first, with its own history entry and any pictures that belong to it,
+    // and only when every chosen item can change, since a batch is undone only by an error.
+    const before=replacing.length?[
+      query(`${eligible} UPDATE staff_library SET trashed_at=?,revision=revision+1,edit_op=NULL,modified_at=?,modified_by=?
+        WHERE id IN (SELECT value FROM json_each(?)) AND trashed_at IS NULL AND (SELECT count(*) FROM allowed)=?`,
+      ...eligibleValues,now,now,user,JSON.stringify(replacing),ids.length),
+      await logChanged(db,user,replacing,'trash',now),
+      query(`UPDATE staff_library SET trashed_at=?,revision=revision+1 WHERE attached_to IN (SELECT value FROM json_each(?)) AND trashed_at IS NULL
+        AND attached_to IN (SELECT id FROM staff_library WHERE trashed_at=?)`,now,JSON.stringify(replacing),now)]:[];
+    if(Object.keys(names).length){
+      assignment+=`,name=coalesce(json_extract(?,'$."'||id||'"'),name)`;
+      values.push(JSON.stringify(names));
+    }
+    const result=await saveAfter(db,before,query(`${eligible}
       UPDATE staff_library SET revision=revision+1,edit_op=NULL,modified_at=?,modified_by=?,${assignment} WHERE id IN (SELECT id FROM allowed) AND (SELECT count(*) FROM allowed)=?`,
-      JSON.stringify(ids),action==='move'?body.parent:null,
-      body.expected==null?null:1,JSON.stringify(body.expected??{}),...checks,now,user,...values,ids.length),await logChanged(db,user,ids,action,now),...inside);
+      ...eligibleValues,now,user,...values,ids.length),await logChanged(db,user,ids,action,now),...inside);
     if(!result.meta.changes)throw new RequestError(action==='trash'?'These items changed or are already in trash. Refresh the Library.':
       action==='restore'?'Restore the parent folder first.':'The items changed, or the destination is inside a selected folder. Refresh the Library.',409);
-    return json({ok:true});
+    return json(replacing.length?{ok:true,replaced:replacing}:{ok:true});
   }
   missing();
 }

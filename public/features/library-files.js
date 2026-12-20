@@ -54,14 +54,27 @@ export function shortTime(value,now=new Date()){
 }
 export const size=n=>n<1000?n+' B':n<1e6?(n/1e3).toFixed(n<1e4?1:0)+' KB':n<1e9?(n/1e6).toFixed(1)+' MB':n<1e12?(n/1e9).toFixed(2)+' GB':(n/1e12).toFixed(n<1e13?2:1).replace(/\.?0+$/,'')+' TB';
 
-// "Untitled document", then "Untitled document 2". Names are unique per folder.
+// Names in a folder differ ignoring case, as the database compares them (COLLATE NOCASE).
+const lowered=taken=>new Set([...taken].map(name=>name.toLowerCase()));
+// "Untitled document", then "Untitled document 2". Names are unique per folder and type.
 export function freeName(base,taken){
-  const used=new Set(taken),dot=base.lastIndexOf('.');
+  const used=lowered(taken),dot=base.lastIndexOf('.');
   const stem=dot>0?base.slice(0,dot):base,extension=dot>0?base.slice(dot):'';
   for(let n=1;;n++){
     const suffix=n===1?'':' '+n;
     const name=stem.slice(0,180-suffix.length-extension.length)+suffix+extension;
-    if(!used.has(name))return name;
+    if(!used.has(name.toLowerCase()))return name;
+  }
+}
+// "Report.pdf", then "Report (2).pdf": how uploads, imports and Keep both number a name already in use.
+// `taken` is a Set of lowercase names (imports add to it as they go) or any list of names.
+export function numberedName(name,taken){
+  const used=taken instanceof Set?taken:lowered(taken);
+  if(!used.has(name.toLowerCase()))return name;
+  const dot=name.lastIndexOf('.'),[stem,ext]=dot>0&&!/\s/.test(name.slice(dot))?[name.slice(0,dot),name.slice(dot)]:[name,''];
+  for(let i=2;;i++){
+    const suffix=' ('+i+')',next=stem.slice(0,180-suffix.length-ext.length)+suffix+ext;
+    if(!used.has(next.toLowerCase()))return next;
   }
 }
 

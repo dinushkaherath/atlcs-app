@@ -4,10 +4,11 @@ import {get,esc,icon,iconButton,confirmAction,openShareLink,showDialog} from '..
 import {jsonRequest} from './forms.js';
 import {attach,follow,startUpload} from './uploads.js';
 import {formDialog} from './staff-ui.js';
+import {clashResolver,librarySettingsDialog} from './library-clash.js';
 import {bindViewer,downloadFiles,fileUrl} from './library-viewer.js';
 import {officeKind} from '../office-import.js';
 import {auditDialog,clearInbox,colorDialog,colors,deleteForever,holdDialog,inbox,labelsDialog,makeThumbnail,offline,policyDialog,star,templatesDialog} from './library-organize.js';
-import {freeName,fullTime,kinds,openMenu,opens,savedName,shortTime,size,typeFilters,typeIcon,typeName,typeOf,validTime} from './library-files.js';
+import {freeName,numberedName,fullTime,kinds,openMenu,opens,savedName,shortTime,size,typeFilters,typeIcon,typeName,typeOf,validTime} from './library-files.js';
 
 const path='staff/library';
 // Asks for the list with the tag of the one already shown; an unchanged list comes back without its items.
@@ -67,6 +68,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       <nav class="library-views" aria-label="Library views">${Object.entries(views).map(([id,[label,glyph]])=>
         `<a href="${href(id)}" ${id===view?'aria-current="page"':''} ${id?'':'data-target=""'}>${icon(glyph)}<span>${label}</span></a>`).join('')}
         <button type="button" data-activity>${icon('history')}<span>Activity</span></button>
+        <button type="button" data-library-settings>${icon('settings')}<span>Settings</span></button>
         ${me.admin&&!sharedMode?`<button type="button" data-rules>${icon('settings')}<span>Library rules</span></button>`:''}</nav>
       <div class="library-storage" data-storage></div>
     </aside>
@@ -435,20 +437,25 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     draw();actions();
     return ()=>{data=before;if(active()){draw();actions();}};
   }
-  const edit=(action,ids,fields={})=>run(async()=>{
+  const edit=(action,ids,fields={},skipped=0)=>run(async()=>{
     const entries=ids.map(id=>byId.get(id));
     const expected=Object.fromEntries(entries.map(row=>[row.id,row.revision]));
     const undo=action==='trash'||action==='restore'?applyLocally(action,ids):null;
-    try{await api(path,jsonRequest('PUT',{action,ids,expected,...fields}));}
+    let result;
+    try{result=await api(path,jsonRequest('PUT',{action,ids,expected,...fields}));}
     catch(error){undo?.();throw error;}
     if(undo)invalidate('edit');
-    const inverse={rename:{action:'rename',name:entries[0].name},move:{action:'move',parent:entries[0].parent},
+    // Undo puts back names that Keep both changed; what Replace sent to trash stays there, to restore from Trash.
+    const renamed=fields.names?{names:Object.fromEntries(entries.filter(row=>fields.names[row.id]).map(row=>[row.id,row.name]))}:{};
+    const inverse={rename:{action:'rename',name:entries[0].name},move:{action:'move',parent:entries[0].parent,...renamed},
       trash:{action:'restore'},restore:{action:'trash'}};
     const label={rename:'Renamed',move:'Moved',trash:'Trashed',restore:'Restored'}[action];
     const names=entries.length===1?entries[0].name:entries.length+' items';
     const suffix=action==='rename'?' → '+fields.name:action==='move'?' → '+(byId.get(fields.parent)?.name||'Library'):'';
     rememberFiles(me.user,label+' · '+names+suffix,entries,inverse[action],{action,...fields});
-    return {move:'Moved',rename:'Renamed',trash:'Moved to trash',restore:'Restored'}[action]+' · '+ids.length;
+    const replaced=result?.replaced?.length;
+    return {move:'Moved',rename:'Renamed',trash:'Moved to trash',restore:'Restored'}[action]+' · '+ids.length+
+      (replaced?' · '+(replaced===1?'the one it replaced is':replaced+' it replaced are')+' in trash':'')+(skipped?' · '+skipped+' skipped':'');
   },action!=='trash'&&action!=='restore');
   // Deletes at once on screen; the live check then confirms with the saved list.
   async function removeForever(ids){
@@ -528,6 +535,45 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   }).catch(report);
   // Names only need to differ between files of the same type (an upload has no kind).
   const namesIn=(folder,kind=null)=>data.items.filter(row=>!row.trashed_at&&row.parent===folder&&row.bytes!==null&&(row.kind??null)===kind).map(row=>row.name);
+  // The database keeps names unique per folder and type, ignoring case: a folder, an upload and each kind of Library file.
+  const typeKey=row=>row.bytes===null?'folder':row.kind??'upload';
+  const sameType=(folder,key)=>data.items.filter(row=>!row.trashed_at&&(row.parent??null)===(folder??null)&&typeKey(row)===key);
+  const holder=(folder,name,key,except)=>sameType(folder,key).find(row=>!except?.has(row.id)&&row.name.toLowerCase()===name.toLowerCase());
+  const placeName=folder=>folder?'“'+(byId.get(folder)?.name??'that folder')+'”':rootName;
+  // Works out what a move or restore does about names already used where items go: asks (or follows the saved choice) for each.
+  // Resolves {ids, names, replace, skipped}, or null when the person cancels.
+  async function resolveNames(items,where,operation){
+    const decide=clashResolver(),moving=new Set(items.map(row=>row.id));
+    const plan={ids:[],names:{},replace:false,skipped:0},clashes=[],claimed=new Map();
+    const claim=(row,name)=>{
+      const key=(where(row)??'')+'/'+typeKey(row);
+      if(!claimed.has(key))claimed.set(key,new Set(sameType(where(row),typeKey(row)).filter(item=>!moving.has(item.id)).map(item=>item.name.toLowerCase())));
+      const set=claimed.get(key),clash=set.has(name.toLowerCase());
+      return {set,clash};
+    };
+    for(const row of items){
+      const existing=holder(where(row),row.name,typeKey(row),moving);
+      if(existing){clashes.push({row,existing});continue;}
+      const {set,clash}=claim(row,row.name);
+      // Two chosen items with one name going to the same folder: the second keeps both.
+      if(clash)plan.names[row.id]=numberedName(row.name,set);
+      set.add((plan.names[row.id]??row.name).toLowerCase());
+      plan.ids.push(row.id);
+    }
+    for(const [index,{row,existing}] of clashes.entries()){
+      const {set}=claim(row,row.name),keepName=numberedName(row.name,set);
+      const replaceable=row.bytes!==null&&!existing.attached;
+      const choice=await decide({name:row.name,keepName,where:placeName(where(row)),what:row.bytes===null?'this folder':'this '+typeName(typeOf(row)).toLowerCase(),
+        operation,replaceable,remaining:clashes.length-index-1});
+      if(choice===null)return null;
+      if(choice==='skip'){plan.skipped++;continue;}
+      plan.ids.push(row.id);
+      if(choice==='keep'){plan.names[row.id]=keepName;set.add(keepName.toLowerCase());}
+      else plan.replace=true;
+    }
+    if(!Object.keys(plan.names).length)delete plan.names;
+    return plan;
+  }
   function openRow(row){
     if(!row)return;
     if(opens(row))return openFile(row);
@@ -536,11 +582,25 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   function nameDialog(row){
     const dialog=formDialog(dialogs,row?'Rename':'New folder',`<label class="field">Name<input name="name" value="${esc(row?.name||'')}" required maxlength="180" autocomplete="off" autofocus></label>
       ${row?'':'<small class="muted">In '+esc(place(parent).join(' › '))+'</small>'}`,
-      form=>row?edit('rename',[row.id],{name:form.get('name')}):run(async()=>{
-        const result=await api(path,jsonRequest('POST',{name:form.get('name'),parent}));
-        search.value='';
-        rememberFiles(me.user,'Created folder · '+form.get('name'),[{id:result.id,revision:0}],{action:'trash'},{action:'restore'},true);
-      }),{label:row?'Rename':'Create'});
+      async form=>{
+        // A name already used by the same type asks Keep both, Replace (not for folders) or Skip, or follows the saved choice.
+        let name=form.get('name').trim(),replace=false;
+        const folder=row?row.parent??null:parent,key=row?typeKey(row):'folder';
+        const existing=name&&holder(folder,name,key,row?new Set([row.id]):null);
+        if(existing){
+          const keepName=numberedName(name,sameType(folder,key).filter(item=>item.id!==row?.id).map(item=>item.name));
+          const choice=await clashResolver()({name,keepName,where:placeName(folder),what:row?'this '+(row.bytes===null?'folder':typeName(typeOf(row)).toLowerCase()):'the new folder',
+            operation:row?'rename':'create',replaceable:key!=='folder'&&!existing.attached,remaining:0});
+          if(choice===null||choice==='skip')throw new Error('“'+name+'” is already used here. Choose another name.');
+          if(choice==='keep')name=keepName;else replace=true;
+        }
+        if(row)return edit('rename',[row.id],{name,...(replace?{replace:true}:{})});
+        return run(async()=>{
+          const result=await api(path,jsonRequest('POST',{name,parent}));
+          search.value='';
+          rememberFiles(me.user,'Created folder · '+name,[{id:result.id,revision:0}],{action:'trash'},{action:'restore'},true);
+        });
+      },{label:row?'Rename':'Create'});
     // Select the name without its extension, so the file type is kept by default.
     const field=dialog.querySelector('[name=name]'),dot=row&&row.bytes!==null&&(!row.kind||row.kind==='text')?row.name.lastIndexOf('.'):-1;
     field.focus();field.setSelectionRange(0,dot>0?dot:field.value.length);
@@ -670,6 +730,14 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const name=freeName(row.name,data.items.filter(item=>!item.trashed_at&&item.parent===target&&item.kind==='shortcut').map(item=>item.name));
     await run(async()=>{await api(path,jsonRequest('POST',{name,kind:'shortcut',target:row.id,parent:target}));return 'Shortcut added.';});
   }});
+  // Moves items, settling names already used in the destination first. False when the person cancelled.
+  async function moveItems(items,target){
+    const plan=await resolveNames(items,()=>target,'move');
+    if(!plan)return false;
+    if(!plan.ids.length){status.textContent='Nothing was moved: '+(plan.skipped===1?'its name is':'their names are')+' already used there.';return true;}
+    await edit('move',plan.ids,{parent:target,...(plan.names?{names:plan.names}:{}),...(plan.replace?{replace:true}:{})},plan.skipped);
+    return true;
+  }
   // Browse folders one level at a time instead of reading one long list of paths.
   function moveDialog(ids,options={}){
     const items=ids.map(id=>byId.get(id)),origin=items[0].parent;
@@ -681,7 +749,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       async()=>{
         if(options.pick)return options.pick(target);
         if(here())throw new Error('Already in this folder. Choose another one.');
-        await edit('move',ids,{parent:target});
+        if(!await moveItems(items.filter(row=>row.parent!==target),target))throw new Error('Nothing was moved.');
       },{label:options.label??'Move here',confirmDiscard:()=>true,mount:form=>{
         const trail=form.querySelector('nav'),folders=form.querySelector('ul'),submit=form.querySelector('[type=submit]');
         const show=()=>{
@@ -715,6 +783,13 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     }
     const filled=items.some(row=>row.bytes===null&&data.items.some(child=>child.parent===row.id&&!child.trashed_at));
     if(action==='trash'&&!await confirmAction('Move '+(items.length===1?'“'+items[0].name+'”':items.length+' items')+(filled?' and everything in '+(items.length===1?'it':'them'):'')+' to trash for everyone who can open '+(items.length===1&&!filled?'it':'them')+'?',{label:'Move to trash',danger:true}))return;
+    if(action==='restore'){
+      const plan=await resolveNames(items,row=>row.parent??null,'restore');
+      if(!plan)return;
+      if(!plan.ids.length){status.textContent='Nothing was restored: '+(plan.skipped===1?'its name is':'their names are')+' already used.';return;}
+      if(active())await edit('restore',plan.ids,{...(plan.names?{names:plan.names}:{}),...(plan.replace?{replace:true}:{})},plan.skipped);
+      return;
+    }
     if(active())await edit(action,ids);
     if(active()&&action==='trash'&&ids.includes(parent))location.hash=href(items[0].parent);
   }
@@ -741,22 +816,51 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     if(!files.length)return;
     if(files.length>1000){status.textContent='Upload up to 1,000 files at a time.';return;}
     const {maxFile,maxLarge}=data;
-    await background(files.length===1?'Uploading '+files[0].name:'Uploading '+files.length+' files',async({signal,progress})=>{
+    // Names already used by uploads here are settled before anything is sent: Keep both, Replace or Skip.
+    const decide=clashResolver(),taken=new Set(sameType(destination,'upload').map(row=>row.name.toLowerCase()));
+    const plan=[],clashes=[];
+    for(const file of files){
+      const existing=holder(destination,file.name,'upload');
+      if(existing)clashes.push({file,existing});
+      else{const name=numberedName(file.name,taken);taken.add(name.toLowerCase());plan.push({file,name});}
+    }
+    let skipped=0;
+    for(const [index,{file,existing}] of clashes.entries()){
+      const keepName=numberedName(file.name,taken);
+      const choice=await decide({name:file.name,keepName,where:placeName(destination),what:'this file',operation:'upload',
+        replaceable:!existing.attached,remaining:clashes.length-index-1});
+      if(choice===null){status.textContent='Upload cancelled.';return;}
+      if(choice==='skip'){skipped++;continue;}
+      // A replacing upload arrives under a free name, then takes the name as the old file goes to trash, in one write.
+      taken.add(keepName.toLowerCase());
+      plan.push({file,name:keepName,...(choice==='replace'?{replaces:file.name}:{})});
+    }
+    if(!plan.length){status.textContent='Nothing was uploaded: '+(skipped===1?'its name is':'their names are')+' already used here.';return;}
+    await background(plan.length===1?'Uploading '+plan[0].name:'Uploading '+plan.length+' files',async({signal,progress})=>{
       const failed=[],uploaded=[];
-      for(const [index,file] of files.entries()){
-        const label='Uploading '+(index+1)+' of '+files.length+' · '+file.name;
+      let replaced=0;
+      for(const [index,{file,name,replaces}] of plan.entries()){
+        const label='Uploading '+(index+1)+' of '+plan.length+' · '+name;
         progress(label);
         try{
           const {uploadFile}=await import('./library-upload.js');
-          const result=await uploadFile(file,{parent:destination,signal,maxFile,maxLarge,drive:data.drive,progress:percent=>progress(label,percent)});
-          uploaded.push({id:result.id,revision:0,name:file.name});
+          const result=await uploadFile(file,{parent:destination,name,signal,maxFile,maxLarge,drive:data.drive,progress:percent=>progress(label,percent)});
+          let saved=name;
+          if(replaces){
+            try{
+              await api(path,jsonRequest('PUT',{action:'rename',ids:[result.id],expected:{[result.id]:0},name:replaces,replace:true}));
+              saved=replaces;replaced++;
+            }catch(error){failed.push('“'+name+'” was uploaded beside the one already here, which was not replaced — '+error.message);}
+          }
+          uploaded.push({id:result.id,revision:replaces&&saved===replaces?1:0,name:saved});
           if(/^image\//.test(file.type)&&file.size<=20_000_000)void makeThumbnail(result.id,file);
         }catch(error){if(!signal.aborted)failed.push(file.name+' — '+error.message);}
         if(signal.aborted)break;
       }
       if(uploaded.length)rememberFiles(me.user,'Uploaded · '+(uploaded.length===1?uploaded[0].name:uploaded.length+' files'),uploaded,{action:'trash'},{action:'restore'},true);
       if(signal.aborted)throw signal.reason;
-      return failed.length?failed.join(' · '):'Upload complete.';
+      const notes=[replaced?(replaced===1?'1 earlier file is':replaced+' earlier files are')+' in trash':'',skipped?skipped+' skipped':''].filter(Boolean);
+      return failed.length?failed.join(' · '):'Upload complete.'+(notes.length?' '+notes.join(' · ')+'.':'');
     });
   }
   follow('library',status,route=>/^(team\/coord\/library|files)(\/|$)/.test(route));
@@ -774,6 +878,8 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   find('[data-create]').onclick=event=>createMenu(event.currentTarget);
   find('[data-activity]').onclick=()=>showHistory(null);
   find('[data-activity]').hidden=guest;
+  find('[data-library-settings]').hidden=guest;
+  find('[data-library-settings]').onclick=()=>librarySettingsDialog(dialogs,choice=>{status.textContent='When a name is already used: '+choice+'.';});
   const rules=find('[data-rules]');
   if(rules)rules.onclick=()=>policyDialog(dialogs,listen.signal).catch(report);
   // Files shared to ACS from another app, or opened with it, wait to be placed in a folder.
@@ -1154,7 +1260,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       const ids=dragIds,allowed=ids&&movable(zone,destination);dragIds=null;
       if(busy)return;
       if(ids){
-        if(allowed)edit('move',ids,{parent:destination}).catch(report);
+        if(allowed)moveItems(ids.map(id=>byId.get(id)).filter(Boolean),destination).catch(report);
       }else if(!canAdd()){
         status.textContent=guest?'Sign in to add files.':'You can view this folder but not add to it.';
       }else{

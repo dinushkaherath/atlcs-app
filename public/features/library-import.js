@@ -4,16 +4,14 @@ import {officeKind,baseName,readWord,readWorkbook,readPresentation,readCsv,block
 import {openZip} from '../unzip.js';
 import {uploadFile} from './library-upload.js';
 import {writeTabs} from '../document-tabs.js';
+import {numberedName} from './library-files.js';
 
 const path='staff/library';
 const skip=name=>/(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\._/.test(name);
 // Google Takeout puts Drive under Takeout/Drive. Start the folders below it.
 const takeout=names=>names.every(name=>/^Takeout\/Drive\//.test(name))?'Takeout/Drive/':names.every(name=>/^Takeout\//.test(name))?'Takeout/':'';
-const freeName=(name,taken)=>{
-  if(!taken.has(name.toLowerCase()))return name;
-  const dot=name.lastIndexOf('.'),[stem,ext]=dot>0&&!/\s/.test(name.slice(dot))?[name.slice(0,dot),name.slice(dot)]:[name,''];
-  for(let i=2;;i++){const next=stem+' ('+i+')'+ext;if(!taken.has(next.toLowerCase()))return next;}
-};
+// Numbers a name already in the folder: “name (2)”, ignoring case as the database does.
+const freeName=numberedName;
 
 // Converts one Office or CSV file into what a new Library file holds. Pictures are uploaded beside it first.
 // A Google Doc with tabs carries a loader for each tab's own Word copy (see `tabbed`); they become Library tabs.

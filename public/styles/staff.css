@@ -1492,3 +1492,15 @@ button.schedule-row:hover{background:var(--surface-muted)}
 .find-current{background:rgb(255 140 0 / .75);color:#111}
 .slide-fields .find-hit{outline:3px solid rgb(255 140 0 / .8);outline-offset:1px}
 @media (max-width:600px){.studio-find [data-find-query]{max-width:none}.studio-find [data-find-with]{max-width:none;flex:1 1 6rem;min-width:6rem}}
+
+/* Name already used: Keep both, Replace or Skip (public/features/library-clash.js). */
+.library-clash{width:min(460px,calc(100vw - 24px))}
+.library-clash h2{margin:0;font-size:1.1rem;overflow-wrap:anywhere}
+.library-clash-options{display:grid;gap:.5rem}
+.library-clash-option{display:grid;gap:.15rem;width:100%;padding:.7rem .9rem;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:inherit;text-align:start;font:inherit;cursor:pointer}
+.library-clash-option:hover,.library-clash-option:focus-visible{border-color:var(--staff-nav,var(--brand));background:var(--surface-muted)}
+.library-clash-option small{color:var(--muted);overflow-wrap:anywhere}
+.library-clash .check-row,.library-settings-choices .check-row{display:flex;align-items:flex-start;gap:.6rem;min-height:40px}
+.library-clash .check-row input,.library-settings-choices .check-row input{margin-top:.2rem}
+.library-settings-choices{border:0;padding:0;margin:0}
+.library-settings-choices legend{font-weight:700;margin-bottom:.4rem}
