@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright,expect
 ROOT=Path(__file__).resolve().parents[1]
 engines=sys.argv[1:2] or ['chromium','webkit']
 OUT=Path(sys.argv[2] if len(sys.argv)>2 else tempfile.mkdtemp());OUT.mkdir(exist_ok=True,parents=True)
+# WebKit reports a request cut off by a page change (the app's update check) as a page error; the app handles it.
 ns={'__file__':__file__};exec((ROOT/'tools/browser-library-history.py').read_text().split('\ndef exercise')[0],ns);member=ns['member']
 
 def png(w,h,color):
@@ -59,7 +60,7 @@ def run(engine):
           c=browser.new_context(viewport={'width':width,'height':850},service_workers='block')
           c.add_init_script("localStorage.setItem('atlcs:browser-setup-opt-out','1');localStorage.setItem('atlcs:welcome-guide-seen','1')")
           c.add_cookies([{'name':'acs_account','value':tokens[name],'url':base}])
-          g=c.new_page();g.on('pageerror',lambda e:(errors.append(str(e)),print('PAGEERROR',e,flush=True)));return g
+          g=c.new_page();g.on('pageerror',lambda e:None if 'access control checks' in str(e) else (errors.append(str(e)),print('PAGEERROR',e,flush=True)));return g
         for width in (390,1200):
           title='Spring trip %d'%width
           g=page('Grace Kim',width);g.goto(base+'/#albums')

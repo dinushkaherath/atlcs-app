@@ -256,7 +256,7 @@ async function sendLarge(album,file,fields,signal,progress,maxLarge){
 function albumPage(view,id,startItem){
   view.classList.add('gallery-page','album-page');
   view.innerHTML='<p class="muted gallery-status" role="status">Loading album…</p>';
-  let album=null,next=null,type='all',controller,selecting=false,viewer=null,moreObserver=null;
+  let album=null,next=null,type='all',person='',controller,selecting=false,viewer=null,moreObserver=null;
   let density=Math.min(2,Math.max(0,Number(get(densityKey,1))||0));
   let layout=get(layoutKey,'rows')==='square'?'square':'rows';
   let sort=sortNames[get(sortKey,'added')]?get(sortKey,'added'):'added';
@@ -287,7 +287,7 @@ function albumPage(view,id,startItem){
         '<p class="muted album-view-only">'+icon('lock')+' You can view and download. Ask an album manager if you would like to add photos.</p>')+
       '<div class="gallery-toolbar"><div class="gallery-filters" role="group" aria-label="Show">'+[['all','All'],['image','Photos'],['video','Videos'],...(album.canUpload?[['mine','Mine']]:[])].map(([value,label])=>
         '<button type="button" data-filter="'+value+'" aria-pressed="'+(value===type)+'">'+label+'</button>').join('')+'</div>'+
-      '<div class="album-toolbar-end"><label class="album-sort">'+icon('history')+'<select data-sort aria-label="Sort by">'+Object.entries(sortNames).map(([value,label])=>
+      '<div class="album-toolbar-end"><span data-person-filter></span><label class="album-sort">'+icon('history')+'<select data-sort aria-label="Sort by">'+Object.entries(sortNames).map(([value,label])=>
         '<option value="'+value+'"'+(value===sort?' selected':'')+'>'+label+'</option>').join('')+'</select></label><div class="album-density" role="group" aria-label="Tile size">'+iconButton('gridLarge','Larger tiles',{attributes:'data-density="-1"'})+iconButton('gridSmall','Smaller tiles',{attributes:'data-density="1"'})+
         '<button type="button" class="icon-button" data-layout-toggle aria-pressed="'+(layout==='square')+'" aria-label="Square tiles" title="Square tiles">'+icon('square')+'</button></div>'+
       '<button type="button" class="button outline album-select-toggle" data-select aria-pressed="false">'+icon('check')+'<span>Select</span></button></div></div>'+
@@ -310,6 +310,7 @@ function albumPage(view,id,startItem){
       void load();
     };
     view.querySelector('[data-sort]').onchange=event=>{sort=event.target.value;put(sortKey,sort);void load();};
+    drawPersonFilter();
     view.querySelector('[data-select]').onclick=()=>setSelecting(!selecting);
     view.querySelector('[data-more]').onclick=()=>load(false);
     for(const button of view.querySelectorAll('button[data-density]'))button.onclick=()=>setDensity(density+Number(button.dataset.density));
@@ -545,7 +546,7 @@ function albumPage(view,id,startItem){
         const shown=items.get(changed.id);if(shown&&shown!==changed){shown.thumb=true;shown.thumbVersion=changed.thumbVersion;}
         const img=view.querySelector('.album-tile[data-item="'+changed.id+'"] img');if(img)img.src=itemURL(album.id,changed.id,thumbQuery(changed));
       },
-      onSocial:changed=>{const shown=items.get(changed.id);if(shown&&shown!==changed){shown.reactions=changed.reactions;shown.comments=changed.comments;}syncSocialBadge(changed);},
+      onSocial:changed=>{const shown=items.get(changed.id);if(shown&&shown!==changed){shown.reactions=changed.reactions;shown.comments=changed.comments;shown.tags=changed.tags;}syncSocialBadge(changed);},
       onCaption:changed=>{const tileButton=view.querySelector('.album-tile[data-item="'+changed.id+'"] button');if(tileButton)tileButton.title=changed.caption||changed.name;},
       onCover:async chosen=>{
         try{const result=await api(base(album.id),jsonRequest('PUT',{cover:chosen.id,revision:album.revision}));album={...album,...result.album};drawCover();notice('Album cover changed.');}
@@ -645,6 +646,18 @@ function albumPage(view,id,startItem){
     };
   }
 
+  // People tagged in the album: choosing one shows only the photos and videos they are tagged in.
+  function drawPersonFilter(){
+    const slot=view.querySelector('[data-person-filter]');
+    if(!slot)return;
+    const tagged=album.tagged??[];
+    if(person&&!tagged.some(p=>p.userId===person))tagged.push({userId:person,name:'Chosen person',items:0});
+    if(!tagged.length){slot.replaceChildren();return;}
+    slot.innerHTML='<label class="album-sort">'+icon('users')+'<select data-person aria-label="People">'+
+      '<option value="">Everyone</option>'+tagged.map(p=>'<option value="'+esc(p.userId)+'"'+(p.userId===person?' selected':'')+'>'+
+        esc((p.me?'You':p.name)+(p.items?' ('+p.items+')':''))+'</option>').join('')+'</select></label>';
+    slot.querySelector('select').onchange=event=>{person=event.target.value;void load();};
+  }
   async function load(reset=true){
     controller?.abort();
     const active=controller=new AbortController();
@@ -654,20 +667,21 @@ function albumPage(view,id,startItem){
     if(status){status.classList.remove('gallery-empty');status.textContent=reset?'Loading…':'';}
     if(more)more.disabled=true;
     try{
-      const data=await api(base(id)+'?'+new URLSearchParams({type,sort,offset:reset?0:next??0}),{signal:active.signal});
+      const data=await api(base(id)+'?'+new URLSearchParams({type,sort,offset:reset?0:next??0,...(person?{person}:{})}),{signal:active.signal});
       if(active.signal.aborted||!view.isConnected)return;
       if(data.album){
         const first=!album;
         album=data.album;
         if(first){drawShell();if(sessionStorage.getItem('acs-album-new')===id){sessionStorage.removeItem('acs-album-new');managePeople(view.querySelector('[data-people]'),true);}}
         else drawMeta();
+        drawPersonFilter();
       }
       for(const item of data.items)tile(item);
       next=data.next;
       countDays();drawCover();viewer?.itemsChanged?.();
       const statusNow=view.querySelector('[data-status]'),moreNow=view.querySelector('[data-more]');
       moreNow.hidden=next===null;moreNow.disabled=false;
-      statusNow.textContent=items.size?'':type==='all'?(album.canUpload?'No photos or videos yet. Add the first ones.':'No photos or videos yet.'):'Nothing to show here.';
+      statusNow.textContent=items.size?'':type==='all'?(album.canUpload?'No photos or videos yet. Add the first ones.':'No photos or videos yet.'):(person?'No photos or videos with this person yet.':'Nothing to show here.');
       statusNow.classList.toggle('gallery-empty',!items.size);
       if(startItem){
         const wanted=startItem;startItem=null;
@@ -751,7 +765,7 @@ function albumPage(view,id,startItem){
   const retryable=entry=>types.includes(entry.file.type)&&entry.file.size>0&&entry.file.size<=album.limits.large;
   // A finished upload shows in the album page that is open now.
   S.added=item=>{
-    if(type==='all'||type==='mine'||item.mime.startsWith(type+'/')){
+    if(!person&&(type==='all'||type==='mine'||item.mime.startsWith(type+'/'))){
       tile(item,{place:true});countDays();drawCover();viewer?.itemsChanged?.();
       const status=view.querySelector('[data-status]');if(status){status.textContent='';status.classList.remove('gallery-empty');}
     }

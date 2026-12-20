@@ -102,6 +102,14 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
             ${iconButton('zoom','Zoom in',{attributes:'data-zoom-in'})}
           </div>
           <p class="album-viewer-hint" data-hint hidden></p>
+          <div class="album-tag-bar" data-tag-bar hidden><span>Drag a box around a face, or tap one.</span>
+            <button type="button" class="button outline" data-tag-whole>Tag without a face</button>
+            <button type="button" class="button primary" data-tag-done>Done</button></div>
+          <form class="album-tag-picker" data-tag-picker hidden autocomplete="off">
+            <label class="field"><span data-picker-label>Who is this?</span><input type="search" name="q" placeholder="Type a name" enterkeyhint="search" autocomplete="off"></label>
+            <ul class="album-tag-results" data-tag-results role="listbox" aria-label="People"></ul>
+            <div class="album-tag-picker-actions"><button type="button" class="button outline" data-picker-cancel>Cancel</button></div>
+          </form>
         </div>
         <nav class="album-viewer-strip" data-strip aria-label="All photos and videos in this album"></nav>
       </div>
@@ -160,6 +168,12 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       </section>
       <section class="album-viewer-who"><span class="library-share-avatar" aria-hidden="true">${initial(entry.uploader)}</span>
         <span><strong>${esc(entry.uploader)}${entry.mine?' (you)':''}</strong><small>Added ${esc(when.format(entry.createdAt))}</small></span></section>
+      <section class="album-tags" data-tags aria-labelledby="album-tags-title">
+        <div class="album-tags-head"><h3 class="album-tags-title" id="album-tags-title">People</h3>
+          ${entry.mime.startsWith('image/')?`<button type="button" class="icon-button" data-show-faces aria-pressed="${showFaces}" aria-label="Show face tags" title="Show face tags (T)">${icon('users')}</button>`:''}</div>
+        <ul class="album-tag-list" data-tag-list><li class="muted">Loading…</li></ul>
+        <button type="button" class="button outline album-tag-start" data-tag-start>${icon('personPlus')}<span>Tag people</span></button>
+      </section>
       <section class="album-social" data-social aria-label="Reactions and comments">
         <div class="album-reactions" role="group" aria-label="React">${reactions.map(([key,mark,name])=>
           `<button type="button" class="album-reaction" data-reaction="${key}" aria-pressed="false" aria-label="${name}" title="${name}"><span aria-hidden="true">${mark}</span><small data-count></small></button>`).join('')}</div>
@@ -202,6 +216,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       };
     }
     panel.querySelector('[data-cover]')?.addEventListener('click',()=>onCover(entry));
+    bindTags(entry);
     panel.querySelector('[data-save-photos]')?.addEventListener('click',()=>{void saveToPhotos(entry);});
     syncSave(entry);
     panel.querySelector('[data-remove]')?.addEventListener('click',async()=>{
@@ -234,7 +249,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     const state=social.get(entry.id),section=panel.querySelector('[data-social]');
     syncBar(entry);
     if(!state||!section||item()?.id!==entry.id)return;
-    entry.reactions=state.total;entry.comments=state.commentCount;onSocial?.(entry);
+    entry.reactions=state.total;entry.comments=state.commentCount;entry.tags=state.tags.length;onSocial?.(entry);
+    drawTags(entry);
     for(const button of section.querySelectorAll('[data-reaction]')){
       const key=button.dataset.reaction,count=state.counts[key]||0;
       button.setAttribute('aria-pressed',String(state.mine===key));
@@ -315,6 +331,154 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     void loadSocial(entry);
     return commentGuard;
   }
+  // People tagged in the open item. A tag can mark a face with a box (fractions of the picture) or just say who is in it.
+  // In tagging mode the photo stops zooming and swiping: a drag draws a box, a tap places one, then a person is chosen.
+  let tagging=false,showFaces=false,highlight=null,highlightTimer=0,pendingBox=null,pickerBox=undefined;
+  const picker=find('[data-tag-picker]'),tagBar=find('[data-tag-bar]'),results=find('[data-tag-results]');
+  const tagsURL=entry=>socialURL(entry,'tags');
+  function drawTags(entry){
+    const state=social.get(entry.id),listElement=panel.querySelector('[data-tag-list]');
+    if(!listElement||item()?.id!==entry.id)return;
+    const tags=state?.tags??[];
+    listElement.innerHTML=tags.length?tags.map(tag=>`<li class="album-tag" data-tag-user="${esc(tag.userId)}">
+        <button type="button" class="album-tag-name" data-highlight${tag.box?'':' data-whole'}>${esc(tag.me?'You':tag.name)}${tag.box?'':'<small> · in this '+(entry.mime.startsWith('video/')?'video':'photo')+'</small>'}</button>
+        ${tag.canRemove?iconButton('x','Remove tag for '+(tag.me?'you':tag.name),{attributes:'data-untag'}):''}</li>`).join(''):
+      '<li class="muted album-tags-empty">No one tagged yet.</li>';
+    drawFaces(entry);
+  }
+  function drawFaces(entry=item()){
+    const layer=media.querySelector('[data-faces]');
+    if(!layer||!entry)return;
+    const tags=(social.get(entry.id)?.tags??[]).filter(tag=>tag.box);
+    const shown=tagging||showFaces?tags:tags.filter(tag=>tag.userId===highlight);
+    const percent=value=>(value*100).toFixed(3)+'%';
+    const boxHTML=(box,label,extra='')=>`<div class="album-face${extra}" style="left:${percent(box.x)};top:${percent(box.y)};width:${percent(box.w)};height:${percent(box.h)}">${label?`<span>${esc(label)}</span>`:''}</div>`;
+    layer.innerHTML=shown.map(tag=>boxHTML(tag.box,tag.me?'You':tag.name,tag.userId===highlight?' is-highlighted':'')).join('')+
+      (pendingBox?boxHTML(pendingBox,'',' is-pending'):'');
+    dialog.classList.toggle('album-viewer-tagging',tagging);
+    if(tagging)layer.dataset.gestureOff='';else delete layer.dataset.gestureOff;
+  }
+  function highlightTag(user,{hold=false}={}){
+    clearTimeout(highlightTimer);
+    highlight=user;drawFaces();
+    if(hold&&user)highlightTimer=setTimeout(()=>{highlight=null;drawFaces();},3000);
+  }
+  function setTagging(on){
+    // Hiding the bar or picker that holds the focus would lose it, and the viewer's keys with it.
+    const refocus=!on&&(tagBar.contains(document.activeElement)||picker.contains(document.activeElement));
+    tagging=on;pendingBox=null;
+    tagBar.hidden=!on;
+    find('[data-hint]').hidden=true;
+    // On phones the button is in the details below the photo: bring the photo back into view to draw on it.
+    if(on){zoom?.reset();dialog.classList.remove('album-viewer-immersive');if(!wide())body.scrollTo({top:0,behavior:reduced()?'auto':'smooth'});}
+    else closePicker();
+    const start=panel.querySelector('[data-tag-start] span');
+    if(start)start.textContent=on?'Done tagging':'Tag people';
+    drawFaces();
+    if(refocus)(panel.querySelector('[data-tag-start]')??find('[data-close]')).focus({preventScroll:true});
+  }
+  function openPicker(box){
+    pickerBox=box;
+    find('[data-picker-label]').textContent=box?'Who is this?':'Who is in this '+(item()?.mime.startsWith('video/')?'video':'photo')+'?';
+    picker.hidden=false;picker.elements.q.value='';results.innerHTML='<li class="muted">Type a name.</li>';
+    picker.elements.q.focus();
+  }
+  function closePicker(){
+    if(picker.contains(document.activeElement))(tagging?find('[data-tag-done]'):panel.querySelector('[data-tag-start]')??find('[data-close]')).focus({preventScroll:true});
+    picker.hidden=true;pickerBox=undefined;pendingBox=null;results.replaceChildren();drawFaces();
+  }
+  let searchTimer=0,searchToken=0;
+  picker.elements.q.addEventListener('input',()=>{
+    clearTimeout(searchTimer);
+    const text=picker.elements.q.value.trim(),token=++searchToken;
+    if(!text){results.innerHTML='<li class="muted">Type a name.</li>';return;}
+    searchTimer=setTimeout(async()=>{
+      try{
+        const {people}=await api('albums/'+album.id+'/people?tag=1&q='+encodeURIComponent(text));
+        if(token!==searchToken||picker.hidden)return;
+        const tagged=new Set((social.get(item()?.id)?.tags??[]).map(tag=>tag.userId));
+        results.innerHTML=people.length?people.map(person=>`<li><button type="button" role="option" data-pick="${esc(person.userId)}">
+            <span class="library-share-avatar" aria-hidden="true">${initial(person.name)}</span><span>${esc(person.name)}${person.me?' (you)':''}</span>
+            ${tagged.has(person.userId)?'<small>Tagged · move here</small>':''}</button></li>`).join(''):
+          '<li class="muted">No one with that name can open this album.</li>';
+      }catch(error){if(token===searchToken)results.innerHTML=`<li class="muted">${esc(error.message)}</li>`;}
+    },200);
+  });
+  picker.addEventListener('submit',event=>{event.preventDefault();results.querySelector('[data-pick]')?.click();});
+  picker.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closePicker();}
+    else if(event.key==='ArrowDown'&&event.target===picker.elements.q){event.preventDefault();results.querySelector('[data-pick]')?.focus();}
+  });
+  find('[data-picker-cancel]').onclick=()=>closePicker();
+  let saving=false;
+  results.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-pick]'),entry=item();
+    if(!button||!entry||saving)return;
+    saving=true;
+    try{
+      const state=await api(tagsURL(entry),jsonRequest('POST',{userId:button.dataset.pick,box:pickerBox??null}));
+      social.set(entry.id,state);
+      closePicker();drawSocial(entry);
+      notice('Tagged.');
+    }catch(error){notice(error.message);}
+    finally{saving=false;}
+  });
+  find('[data-tag-whole]').onclick=()=>{pendingBox=null;drawFaces();openPicker(null);};
+  find('[data-tag-done]').onclick=()=>setTagging(false);
+  // Drawing a box on the photo in tagging mode.
+  media.addEventListener('pointerdown',event=>{
+    const layer=event.target.closest?.('[data-faces]');
+    if(!tagging||!layer||event.button!==0)return;
+    event.preventDefault();event.stopPropagation();
+    const rect=layer.getBoundingClientRect();
+    const at=e=>({x:Math.min(1,Math.max(0,(e.clientX-rect.left)/rect.width)),y:Math.min(1,Math.max(0,(e.clientY-rect.top)/rect.height))});
+    const start=at(event);
+    layer.setPointerCapture?.(event.pointerId);
+    closePicker();
+    const move=e=>{const p=at(e);pendingBox={x:Math.min(start.x,p.x),y:Math.min(start.y,p.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};drawFaces();};
+    const up=e=>{
+      layer.removeEventListener('pointermove',move);layer.removeEventListener('pointerup',up);layer.removeEventListener('pointercancel',up);
+      if(e.type==='pointercancel'){pendingBox=null;drawFaces();return;}
+      // A tap (or a tiny drag) places a square box around that spot, about a face's size.
+      if(!pendingBox||pendingBox.w*rect.width<12||pendingBox.h*rect.height<12){
+        const side=Math.min(rect.width,rect.height)*.18,w=side/rect.width,h=side/rect.height;
+        pendingBox={x:Math.min(1-w,Math.max(0,start.x-w/2)),y:Math.min(1-h,Math.max(0,start.y-h/2)),w,h};
+      }
+      drawFaces();openPicker(pendingBox);
+    };
+    layer.addEventListener('pointermove',move);layer.addEventListener('pointerup',up);layer.addEventListener('pointercancel',up);
+  });
+  function bindTags(entry){
+    const section=panel.querySelector('[data-tags]');
+    if(!section)return;
+    section.querySelector('[data-tag-start]').onclick=()=>{
+      if(!entry.mime.startsWith('image/')){openPicker(null);return;}
+      setTagging(!tagging);
+    };
+    section.querySelector('[data-show-faces]')?.addEventListener('click',()=>toggleFaces());
+    section.addEventListener('pointerover',event=>{const tag=event.target.closest('[data-tag-user]');if(tag&&hover())highlightTag(tag.dataset.tagUser);});
+    section.addEventListener('pointerout',event=>{const tag=event.target.closest('[data-tag-user]');if(tag&&hover()&&!tag.contains(event.relatedTarget))highlightTag(null);});
+    section.addEventListener('focusin',event=>{const tag=event.target.closest('[data-tag-user]');if(tag)highlightTag(tag.dataset.tagUser);});
+    section.addEventListener('focusout',event=>{if(!section.contains(event.relatedTarget))highlightTag(null);});
+    section.addEventListener('click',async event=>{
+      const name=event.target.closest('[data-highlight]');
+      if(name&&!hover()){highlightTag(name.closest('[data-tag-user]').dataset.tagUser,{hold:true});return;}
+      const remove=event.target.closest('[data-untag]');
+      if(!remove)return;
+      const user=remove.closest('[data-tag-user]').dataset.tagUser;
+      try{
+        const state=await api(tagsURL(entry)+'?user='+encodeURIComponent(user),{method:'DELETE'});
+        social.set(entry.id,state);drawSocial(entry);notice('Tag removed.');
+      }catch(error){notice(error.message);}
+    });
+    if(social.has(entry.id))drawTags(entry);
+  }
+  function toggleFaces(){
+    if(!item()?.mime.startsWith('image/'))return;
+    showFaces=!showFaces;
+    panel.querySelector('[data-show-faces]')?.setAttribute('aria-pressed',String(showFaces));
+    drawFaces();
+  }
   // On computers the comment box takes the focus; on phones the comments scroll into view without opening the keyboard.
   function jumpToComments(){
     dialog.classList.remove('album-viewer-immersive');
@@ -330,6 +494,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     zoom?.destroy();zoom=null;
     media.style.transform='';media.style.opacity='';media.classList.remove('album-media-spring');
     dialog.classList.remove('album-viewer-zoomed');
+    if(tagging||!picker.hidden)setTagging(false);
+    highlight=null;
     const image=entry.mime.startsWith('image/');
     find('[data-zoom-controls]').hidden=!image||!hover();
     const ready=image?drawPhoto(entry):drawVideo(entry);
@@ -388,7 +554,8 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     if(display&&library&&entry.size<=photoFetchLimit)fileFor(entry,{progress:()=>syncSave(entry)});
     media.innerHTML=`<div class="album-zoom-frame" data-frame><div class="album-zoom-layer" data-layer>
         ${preview&&!cached?`<img class="album-viewer-preview" alt="" src="${esc(preview)}">`:''}
-        <img class="album-viewer-full${cached?' is-ready':''}" alt="${esc(entry.caption||entry.name)}" ${cached?`src="${esc(cached)}"`:display?`src="${esc(display)}"`:record?'':`src="${esc(original)}"`} decoding="async" draggable="false"></div></div>
+        <img class="album-viewer-full${cached?' is-ready':''}" alt="${esc(entry.caption||entry.name)}" ${cached?`src="${esc(cached)}"`:display?`src="${esc(display)}"`:record?'':`src="${esc(original)}"`} decoding="async" draggable="false">
+        <div class="album-faces-layer" data-faces></div></div></div>
       ${cached?'':`<p class="album-viewer-loading" role="status">${display?'Loading…':'Loading full quality…'}</p>`}`;
     const frame=media.querySelector('[data-frame]'),layer=media.querySelector('[data-layer]');
     const full=media.querySelector('.album-viewer-full');
@@ -414,6 +581,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
         job.promise.then(()=>swap(job.url),()=>{if(pill.isConnected)void swap(original);});
       }else void swap(original);
     }
+    drawFaces(entry);
     zoom=zoomStage(frame,layer,{width:entry.width,height:entry.height,...gestures(),
       onChange:(scale,max)=>{
         find('[data-zoom-reset]').textContent=Math.round(scale*100)+'%';
@@ -763,7 +931,9 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
   };
   dialog.addEventListener('cancel',event=>{
     event.preventDefault();
-    // Escape first leaves a zoom, then full screen, then the viewer.
+    // Escape first closes the tag picker and leaves tagging, then a zoom, then full screen, then the viewer.
+    if(!picker.hidden){closePicker();return;}
+    if(tagging){setTagging(false);return;}
     if(zoom?.zoomed){zoom.reset();return;}
     if(dialog.classList.contains('album-viewer-fullscreen')){void toggleFullscreen();return;}
     void close();
@@ -795,6 +965,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     else if(event.key==='i'||event.key==='I'){event.preventDefault();find('[data-info]').click();}
     else if((event.key==='l'||event.key==='L')&&!player){event.preventDefault();find('[data-react]').click();}
     else if(event.key==='c'||event.key==='C'){event.preventDefault();jumpToComments();}
+    else if((event.key==='t'||event.key==='T')&&!inVideo){event.preventDefault();toggleFaces();}
     else if(event.key==='f'||event.key==='F'){event.preventDefault();void toggleFullscreen();}
   });
   dialog.addEventListener('close',()=>{

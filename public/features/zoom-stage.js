@@ -88,7 +88,7 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
     return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
   }
   frame.addEventListener('pointerdown',event=>{
-    if(event.button!==0||event.target.closest(zoomable?'button,a,video,input':'button,a,input'))return;
+    if(event.button!==0||event.target.closest(zoomable?'button,a,video,input,[data-gesture-off]':'button,a,input,[data-gesture-off]'))return;
     stopInertia();
     const point=local(event);
     pointers.set(event.pointerId,point);

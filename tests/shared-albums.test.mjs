@@ -228,3 +228,58 @@ test('people who can open an album react to and comment on its items', async()=>
   assert.equal(db.prepare('SELECT count(*) n FROM shared_album_comments').get().n,0);
   assert.equal(db.prepare('SELECT count(*) n FROM shared_album_reactions').get().n,0);
 });
+
+test('people who can open an album tag people in its photos, with or without a face box', async()=>{
+  const {call,accounts,db,settle}=albums();
+  const {id}=await expect(call('staff','','POST',{title:'Retreat'}),201);
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:'viewer'},{userId:accounts.otherStaff.id,role:'contributor'}],notify:false}));
+  const {item}=await expect(call('otherStaff','/'+id+'/items?name=a.jpg&type=image/jpeg','POST',jpeg(),{'content-type':'image/jpeg'}),201);
+  const {item:video}=await expect(call('otherStaff','/'+id+'/items?name=v.mp4&type=video/mp4','POST',mp4(4096),{'content-type':'video/mp4'}),201);
+  await settle();
+  db.prepare('DELETE FROM notification_inbox').run();
+  const tags=(entry=id&&item)=>'/'+id+'/items/'+entry.id+'/tags';
+  // Looking up people to tag finds only people who can open the album, the searcher first; outsiders get 404.
+  const names=async(person,q)=>(await expect(call(person,'/'+id+'/people?tag=1&q='+encodeURIComponent(q)))).people.map(p=>p.userId);
+  const otherName=db.prepare('SELECT name FROM profiles WHERE user_id=?').get(accounts.otherStaff.id).name;
+  assert.deepEqual(await names('member',otherName.split(' ')[0]),[accounts.otherStaff.id]);
+  const outsiderName=db.prepare('SELECT name FROM profiles WHERE user_id=?').get(accounts.outsider.id).name;
+  assert.deepEqual(await names('member',outsiderName),[]);
+  assert.equal((await call('outsider','/'+id+'/people?tag=1&q=a')).status,404);
+  // A viewer tags someone's face; the box is kept as fractions of the picture.
+  let state=await expect(call('member',tags(),'POST',{userId:accounts.otherStaff.id,box:{x:.2,y:.1,w:.15,h:.2}}),201);
+  assert.deepEqual(state.tags.map(t=>[t.userId,t.box]),[[accounts.otherStaff.id,{x:.2,y:.1,w:.15,h:.2}]]);
+  assert.equal(state.tags[0].canRemove,true);
+  // Someone who cannot open the album cannot be tagged; outsiders cannot tag.
+  assert.equal((await call('member',tags(),'POST',{userId:accounts.outsider.id})).status,403);
+  assert.equal((await call('outsider',tags(),'POST',{userId:accounts.member.id})).status,404);
+  // Bad boxes are refused; a box running off the edge is trimmed to the picture.
+  assert.equal((await call('member',tags(),'POST',{userId:accounts.member.id,box:{x:.5,y:.5,w:0,h:.2}})).status,400);
+  assert.equal((await call('member',tags(),'POST',{userId:accounts.member.id,box:{x:'a',y:.5,w:.1,h:.2}})).status,400);
+  state=await expect(call('member',tags(),'POST',{userId:accounts.member.id,box:{x:.9,y:.9,w:.3,h:.3}}),201);
+  assert.deepEqual(state.tags.find(t=>t.me).box,{x:.9,y:.9,w:.1,h:.1});
+  // Videos take tags without a face box.
+  assert.equal((await call('member',tags(video),'POST',{userId:accounts.staff.id,box:{x:.1,y:.1,w:.2,h:.2}})).status,400);
+  state=await expect(call('member',tags(video),'POST',{userId:accounts.staff.id}),201);
+  assert.equal(state.tags[0].box,null);
+  // Tagging someone again moves the box without telling them twice; tagging yourself tells no one.
+  await expect(call('staff',tags(),'POST',{userId:accounts.otherStaff.id,box:{x:.3,y:.1,w:.15,h:.2}}),201);
+  await settle();
+  const notices=db.prepare("SELECT user_id,path,title FROM notification_inbox WHERE title LIKE '%tagged you%'").all();
+  assert.deepEqual(notices.map(n=>n.user_id).sort(),[accounts.otherStaff.id,accounts.staff.id].sort());
+  assert.equal(notices.find(n=>n.user_id===accounts.otherStaff.id).path,'#albums/'+id+'/'+item.id);
+  // The listing counts tags and the People filter shows only that person's items.
+  const view=await expect(call('member','/'+id));
+  assert.equal(view.items.find(i=>i.id===item.id).tags,2);
+  assert.deepEqual(view.album.tagged.map(p=>p.userId).sort(),[accounts.member.id,accounts.otherStaff.id,accounts.staff.id].sort());
+  assert.deepEqual((await expect(call('member','/'+id+'?person='+accounts.staff.id))).items.map(i=>i.id),[video.id]);
+  // Removing: the person tagged, the tagger, the uploader or a manager. Someone else cannot.
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.outsider.id,role:'viewer'}],notify:false}));
+  assert.equal((await call('outsider',tags()+'?user='+accounts.member.id,'DELETE')).status,403);
+  state=await expect(call('member',tags()+'?user='+accounts.member.id,'DELETE'));
+  assert.equal(state.tags.some(t=>t.me),false);
+  assert.equal((await call('member',tags()+'?user='+accounts.member.id,'DELETE')).status,404);
+  await expect(call('otherStaff',tags(video)+'?user='+accounts.staff.id,'DELETE'));
+  // Removing the item removes its tags.
+  await expect(call('otherStaff','/'+id+'/items/'+item.id,'DELETE'));
+  assert.equal(db.prepare('SELECT count(*) n FROM shared_album_tags').get().n,0);
+});

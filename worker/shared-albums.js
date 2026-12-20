@@ -91,11 +91,12 @@ async function people(db,id,includeViewers){
 
 const itemColumns=`i.id,i.name,i.caption,i.mime,i.size,i.width,i.height,i.taken_at,i.created_at,i.uploader_id,i.duration,i.camera,
   i.thumb_key IS NOT NULL AS thumb,substr(i.thumb_key,-8) AS thumb_v,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader,
-  (SELECT count(*) FROM shared_album_reactions r WHERE r.item_id=i.id) AS reactions,(SELECT count(*) FROM shared_album_comments c WHERE c.item_id=i.id) AS comments`;
+  (SELECT count(*) FROM shared_album_reactions r WHERE r.item_id=i.id) AS reactions,(SELECT count(*) FROM shared_album_comments c WHERE c.item_id=i.id) AS comments,
+  (SELECT count(*) FROM shared_album_tags t WHERE t.item_id=i.id) AS tags`;
 const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.caption,mime:row.mime,size:row.size,
   width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
   uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),thumbVersion:row.thumb_v??null,display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId,
-  reactions:row.reactions??0,comments:row.comments??0});
+  reactions:row.reactions??0,comments:row.comments??0,tags:row.tags??0});
 
 // Items by when they were added, or by when they were taken (the photo's own date, or when it was added if it has none).
 const sortOrders={
@@ -104,20 +105,26 @@ const sortOrders={
 };
 async function albumDetail(request,db,identity,access){
   const {album,role}=access,params=new URL(request.url).searchParams;
-  const offset=Number(params.get('offset')||0),type=params.get('type')||'all',sort=params.get('sort')||'added';
-  if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type)||!sortOrders[sort])throw new RequestError('Invalid page.');
+  const offset=Number(params.get('offset')||0),type=params.get('type')||'all',sort=params.get('sort')||'added',person=params.get('person')||'';
+  if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type)||!sortOrders[sort]||(person&&!/^[\w-]{1,80}$/.test(person)))throw new RequestError('Invalid page.');
   const manager=rank[role]>=rank.manager;
-  const [{results},count,owner,list]=await Promise.all([
+  const [{results},count,owner,list,tagged]=await Promise.all([
     db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id
       WHERE i.album_id=? AND (?='all' OR (?='mine' AND i.uploader_id=?) OR i.mime LIKE ?||'/%')
-      ORDER BY ${sortOrders[sort]} LIMIT ? OFFSET ?`).bind(album.id,type,type,identity.userId,type,pageSize+1,offset).all(),
+        AND (?='' OR EXISTS(SELECT 1 FROM shared_album_tags t WHERE t.item_id=i.id AND t.user_id=?))
+      ORDER BY ${sortOrders[sort]} LIMIT ? OFFSET ?`).bind(album.id,type,type,identity.userId,type,person,person,pageSize+1,offset).all(),
     offset?null:db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE mime LIKE 'image/%') AS photos,
       count(*) FILTER(WHERE mime LIKE 'video/%') AS videos,count(DISTINCT uploader_id) AS contributors FROM shared_album_items WHERE album_id=?`).bind(album.id).first(),
     offset?null:db.prepare("SELECT coalesce(name,'') AS name FROM profiles WHERE user_id=?").bind(album.owner_id??'').first(),
-    offset?null:people(db,album.id,manager)
+    offset?null:people(db,album.id,manager),
+    // Everyone tagged in the album, for the People filter.
+    offset?null:db.prepare(`SELECT t.user_id,coalesce(p.name,'') AS name,count(*) AS items FROM shared_album_tags t
+      JOIN shared_album_items i ON i.id=t.item_id LEFT JOIN profiles p ON p.user_id=t.user_id
+      WHERE i.album_id=? GROUP BY t.user_id ORDER BY coalesce(p.name,'') COLLATE NOCASE LIMIT 300`).bind(album.id).all()
   ]);
   const items=results.slice(0,pageSize).map(row=>itemShape(row,identity,manager));
   return json({album:offset?undefined:{...meta(album,role,identity),ownerName:owner?.name||'',counts:count,people:list,
+    tagged:tagged.results.map(row=>({userId:row.user_id,name:row.name||'ACS member',items:row.items,me:row.user_id===identity.userId})),
     limits:{simple:maxSimple,large:maxLarge}},items,next:results.length>pageSize?offset+pageSize:null});
 }
 
@@ -178,6 +185,31 @@ async function notify(env,ctx,users,{title,body,path,key}){
     {user,deliveryCategory:'albums',inboxId:visible.has(user)?prefix+user:undefined},{title,body,path,tag:prefix+user})
     .catch(error=>console.error('Album push failed',error.name))));
   if(ctx?.waitUntil)ctx.waitUntil(work);else await work;
+}
+// Of these accounts, the ones that can open the album (its owner, people added to it, administrators,
+// and approved community members when the album is open to the community).
+async function canOpen(db,album,users){
+  if(!users.length)return [];
+  const {results}=await db.prepare(`SELECT a.user_id FROM accounts a LEFT JOIN shared_album_members m ON m.album_id=? AND m.user_id=a.user_id
+    LEFT JOIN community_memberships c ON c.user_id=a.user_id
+    WHERE a.user_id IN (SELECT value FROM json_each(?)) AND (m.user_id IS NOT NULL OR a.user_id=? OR (?='community' AND c.approved_at IS NOT NULL)
+      OR EXISTS(SELECT 1 FROM media_admins x WHERE x.user_id=a.user_id))`)
+    .bind(album.id,JSON.stringify(users),album.owner_id??'',album.audience).all();
+  return results.map(row=>row.user_id);
+}
+// People who can be tagged: anyone who can open the album, found by name (or exact email), the searcher included.
+async function taggable(db,identity,album,query){
+  const text=String(query??'').trim().slice(0,120);
+  if(!text)return [];
+  const email=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text),pattern=text.replace(/[\\%_]/g,c=>'\\'+c);
+  const {results}=await db.prepare(`SELECT a.user_id,coalesce(p.name,'') AS name FROM accounts a
+    LEFT JOIN profiles p ON p.user_id=a.user_id LEFT JOIN shared_album_members m ON m.album_id=? AND m.user_id=a.user_id
+    LEFT JOIN community_memberships c ON c.user_id=a.user_id
+    WHERE (${email?'lower(a.email)=lower(?)':"p.name LIKE ?||'%' ESCAPE '\\' OR p.name LIKE '% '||?||'%' ESCAPE '\\'"})
+      AND (m.user_id IS NOT NULL OR a.user_id=? OR (?='community' AND c.approved_at IS NOT NULL) OR EXISTS(SELECT 1 FROM media_admins x WHERE x.user_id=a.user_id))
+    ORDER BY a.user_id=? DESC,p.name COLLATE NOCASE LIMIT 12`)
+    .bind(album.id,...(email?[text]:[pattern,pattern]),album.owner_id??'',album.audience,identity.userId).all();
+  return results.filter(row=>row.name).map(row=>({userId:row.user_id,name:row.name,me:row.user_id===identity.userId}));
 }
 const actorName=async(db,user)=>(await db.prepare('SELECT name FROM profiles WHERE user_id=?').bind(user).first())?.name||'Someone';
 
@@ -382,21 +414,27 @@ const contentDisposition=(name,mime)=>{
 // Reactions (one per person) and comments. Anyone who can open the album can react and comment;
 // the person who wrote a comment and album managers can delete it.
 export const albumReactions=['heart','laugh','wow','pray','like','fire'];
-const maxComment=1000,commentPage=200;
+const maxComment=1000,commentPage=200,maxTags=50;
 async function socialState(db,identity,item,manager){
-  const [{results:reactions},{results:comments}]=await Promise.all([
+  const [{results:reactions},{results:comments},{results:tags}]=await Promise.all([
     db.prepare(`SELECT r.user_id,r.reaction,coalesce(p.name,'') AS name FROM shared_album_reactions r LEFT JOIN profiles p ON p.user_id=r.user_id
       WHERE r.item_id=? ORDER BY r.created_at DESC LIMIT 500`).bind(item.id).all(),
     db.prepare(`SELECT * FROM (SELECT c.id,c.body,c.created_at,c.user_id,coalesce(p.name,'') AS name FROM shared_album_comments c
       LEFT JOIN profiles p ON p.user_id=c.user_id WHERE c.item_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT ?) ORDER BY created_at,id`)
-      .bind(item.id,commentPage+1).all()]);
+      .bind(item.id,commentPage+1).all(),
+    db.prepare(`SELECT t.user_id,t.tagged_by,t.x,t.y,t.w,t.h,coalesce(p.name,'') AS name FROM shared_album_tags t LEFT JOIN profiles p ON p.user_id=t.user_id
+      WHERE t.item_id=? ORDER BY t.x IS NULL,t.x,t.created_at`).bind(item.id).all()]);
   const counts=Object.fromEntries(albumReactions.map(key=>[key,0]));
   for(const row of reactions)counts[row.reaction]++;
   const total=(await db.prepare('SELECT count(*) AS n FROM shared_album_comments WHERE item_id=?').bind(item.id).first()).n;
   return {counts,total:reactions.length,mine:reactions.find(row=>row.user_id===identity.userId)?.reaction??null,
     people:reactions.slice(0,100).map(row=>({name:row.name||'ACS member',reaction:row.reaction,mine:row.user_id===identity.userId})),
     comments:comments.slice(-commentPage).map(row=>({id:row.id,body:row.body,createdAt:row.created_at,author:row.name||'ACS member',
-      mine:row.user_id===identity.userId,canDelete:manager||row.user_id===identity.userId})),commentCount:total,earlier:Math.max(0,total-commentPage)};
+      mine:row.user_id===identity.userId,canDelete:manager||row.user_id===identity.userId})),commentCount:total,earlier:Math.max(0,total-commentPage),
+    // The person tagged, whoever tagged them, the uploader and album managers can remove a tag.
+    tags:tags.map(row=>({userId:row.user_id,name:row.name||'ACS member',me:row.user_id===identity.userId,
+      box:row.x===null?null:{x:row.x,y:row.y,w:row.w,h:row.h},
+      canRemove:manager||[row.user_id,row.tagged_by,item.uploader_id].includes(identity.userId)}))};
 }
 async function socialRoute(request,env,ctx,identity,access,item,action){
   const db=env.DB,manager=rank[access.role]>=rank.manager,method=request.method;
@@ -439,16 +477,54 @@ async function socialRoute(request,env,ctx,identity,access,item,action){
     const others=results.map(row=>row.user_id).filter(user=>user!==identity.userId);
     if(others.length){
       // People who can no longer open the album are not told.
-      const {results:allowed}=await db.prepare(`SELECT a.user_id FROM accounts a LEFT JOIN shared_album_members m ON m.album_id=? AND m.user_id=a.user_id
-        LEFT JOIN community_memberships c ON c.user_id=a.user_id
-        WHERE a.user_id IN (SELECT value FROM json_each(?)) AND (m.user_id IS NOT NULL OR a.user_id=? OR (?='community' AND c.approved_at IS NOT NULL)
-          OR EXISTS(SELECT 1 FROM media_admins x WHERE x.user_id=a.user_id))`)
-        .bind(access.album.id,JSON.stringify(others),access.album.owner_id??'',access.album.audience).all();
+      const allowed=await canOpen(db,access.album,others);
       const actor=await actorName(db,identity.userId),excerpt=text.length>120?text.slice(0,119)+'…':text;
-      await notify(env,ctx,allowed.map(row=>row.user_id),{title:actor+' commented on '+(item.uploader_id===identity.userId?'their':'a')+' '+label,
+      await notify(env,ctx,allowed,{title:actor+' commented on '+(item.uploader_id===identity.userId?'their':'a')+' '+label,
         body:excerpt,path,key:'comment:'+id});
     }
     return json(await socialState(db,identity,item,manager),201);
+  }
+  if(action==='tags'&&method==='POST'){
+    const body=await payload(request);
+    const user=String(body.userId??'');
+    if(!/^[\w-]{1,80}$/.test(user))throw new RequestError('Choose someone to tag.');
+    let box=null;
+    if(body.box!=null){
+      if(!item.mime.startsWith('image/'))throw new RequestError('Faces can be tagged in photos only.');
+      const values=['x','y','w','h'].map(key=>Number(body.box[key]));
+      if(values.some(value=>!Number.isFinite(value)))throw new RequestError('Mark a face on the photo.');
+      let [x,y,w,h]=values.map(value=>Math.round(Math.min(1,Math.max(0,value))*1e4)/1e4);
+      w=Math.round(Math.min(w,1-x)*1e4)/1e4;h=Math.round(Math.min(h,1-y)*1e4)/1e4;
+      if(w<.01||h<.01)throw new RequestError('Mark a face on the photo.');
+      box={x,y,w,h};
+    }
+    await communityLimit(request,db,identity.userId,'album-tag',120,400);
+    if(!(await canOpen(db,access.album,[user])).length)throw new RequestError('Only people who can open this album can be tagged.',403);
+    const {n}=await db.prepare('SELECT count(*) AS n FROM shared_album_tags WHERE item_id=? AND user_id<>?').bind(item.id,user).first();
+    if(n>=maxTags)throw new RequestError('Up to '+maxTags+' people can be tagged in one '+label+'.');
+    const now=Date.now();
+    try{
+      await db.prepare(`INSERT INTO shared_album_tags(item_id,user_id,tagged_by,x,y,w,h,created_at) VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(item_id,user_id) DO UPDATE SET x=excluded.x,y=excluded.y,w=excluded.w,h=excluded.h`)
+        .bind(item.id,user,identity.userId,box?.x??null,box?.y??null,box?.w??null,box?.h??null,now).run();
+    }catch(error){if(/FOREIGN KEY/i.test(error.message))throw new RequestError('Photo not found.',404);throw error;}
+    // The person tagged hears about it once per item, not when the box moves or they tagged themselves.
+    if(user!==identity.userId){
+      const claim=await db.prepare('INSERT OR IGNORE INTO notification_claims VALUES (?,?,?,?) RETURNING id')
+        .bind('album-tag:'+item.id+':'+user,now,identity.userId,crypto.randomUUID()).first();
+      if(claim)await notify(env,ctx,[user],{title:await actorName(db,identity.userId)+' tagged you in a '+label,
+        body:'In “'+access.album.title+'”.',path,key:claim.id});
+    }
+    return json(await socialState(db,identity,item,manager),201);
+  }
+  if(action==='tags'&&method==='DELETE'){
+    const user=new URL(request.url).searchParams.get('user')??'';
+    const tag=await db.prepare('SELECT user_id,tagged_by FROM shared_album_tags WHERE item_id=? AND user_id=?').bind(item.id,user).first();
+    if(!tag)throw new RequestError('That tag is already gone.',404);
+    if(!manager&&![tag.user_id,tag.tagged_by,item.uploader_id].includes(identity.userId))
+      throw new RequestError('Only the person tagged, whoever tagged them, the uploader or an album manager can remove this tag.',403);
+    await db.prepare('DELETE FROM shared_album_tags WHERE item_id=? AND user_id=?').bind(item.id,user).run();
+    return json(await socialState(db,identity,item,manager));
   }
   if(action==='comments'&&method==='DELETE'){
     const commentId=new URL(request.url).searchParams.get('comment')??'';
@@ -468,7 +544,7 @@ async function itemRoute(request,env,ctx,identity,access,itemId,action){
   const item=await db.prepare('SELECT * FROM shared_album_items WHERE id=? AND album_id=?').bind(itemId,access.album.id).first();
   if(!item)throw new RequestError('Photo not found.',404);
   const mine=item.uploader_id===identity.userId,manager=rank[access.role]>=rank.manager;
-  if(['social','reaction','comments'].includes(action))return socialRoute(request,env,ctx,identity,access,item,action);
+  if(['social','reaction','comments','tags'].includes(action))return socialRoute(request,env,ctx,identity,access,item,action);
   if(['GET','HEAD'].includes(request.method)&&!action){
     const params=new URL(request.url).searchParams;
     if(params.get('info')==='1'){
@@ -543,7 +619,7 @@ async function removeMany(request,env,ctx,identity,access){
   return json({removed:result[1].meta.changes});
 }
 
-// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb|/display|/social|/reaction|/comments]]|/uploads[/<upload>[/complete]]]]
+// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb|/display|/social|/reaction|/comments|/tags]]|/uploads[/<upload>[/complete]]]]
 export async function sharedAlbums(request,env,ctx,identity){
   const [, , ,id,section,sub,action]=new URL(request.url).pathname.split('/');
   const db=env.DB,method=request.method;
@@ -565,6 +641,9 @@ export async function sharedAlbums(request,env,ctx,identity){
     throw new RequestError('Invalid method.',405);
   }
   if(section==='people'){
+    // Anyone who can open the album can look up people to tag.
+    if(method==='GET'&&new URL(request.url).searchParams.get('tag')==='1')
+      return json({people:await taggable(db,identity,access.album,new URL(request.url).searchParams.get('q'))});
     if(method==='GET'){
       requireRole(access,'manager','Only album managers can choose who has access.');
       const params=new URL(request.url).searchParams;
