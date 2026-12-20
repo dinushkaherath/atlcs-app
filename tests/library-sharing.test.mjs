@@ -90,13 +90,41 @@ test('members outside staff see only what is shared with them, and are notified'
   assert.equal((await library('member',sheet.id,'PUT',{action:'move',parent:null})).status,403);
   await expect(library('member',sheet.id,'PUT',{action:'share',people:[{user_id:accounts.outsider.id,role:'viewer'}]}));
   assert.equal((await library('member',folder.id,'PUT',{action:'share',staff_access:'none'})).status,403);
-  // Removing access takes it away.
+  // Removing access takes away the folder and what others made in it; the member keeps the file they uploaded.
   await expect(library('staff',folder.id,'PUT',{action:'share',people:[{user_id:accounts.member.id,role:null}]}));
-  assert.equal((await library('member')).status,403);
+  const left=await expect(library('member','?items=1'));
+  assert.deepEqual(left.items.map(row=>[row.name,row.role,row.parent]),[['map.txt','editor',null]]);
+  assert.equal((await library('member',sheet.id+'?edit=1')).status,404);
   const outsider=await expect(library('outsider','?items=1'));
   assert.deepEqual(ids(outsider.items),[sheet.id]);
   assert.equal(outsider.items[0].parent,null);
   assert.equal(outsider.items[0].shared_root,1);
+});
+
+test('staff taken off the team keep what they made and what was shared with them, and nothing else', async()=>{
+  const {library,accounts,db}=libraryFixture();
+  const team=await expect(library('otherStaff','','POST',{name:'Team'}));
+  const theirs=await expect(library('staff','','POST',{name:'My folder'}));
+  const notes=await expect(library('staff','','POST',{name:'Notes',kind:'document',parent:theirs.id}));
+  const added=await expect(library('otherStaff','','POST',{name:'Added later',kind:'document',parent:theirs.id}));
+  const plan=await expect(library('staff','','POST',{name:'Plan',kind:'document',parent:team.id}));
+  const budget=await expect(library('otherStaff','','POST',{name:'Budget',kind:'spreadsheet',parent:team.id}));
+  const shared=await expect(library('otherStaff','','POST',{name:'Rota',kind:'spreadsheet',parent:team.id}));
+  await expect(library('otherStaff',shared.id,'PUT',{action:'share',people:[{user_id:accounts.staff.id,role:'commenter'}]}));
+  db.prepare('DELETE FROM account_roles WHERE user_id=?').run(accounts.staff.id);
+  assert.equal((await expect(library('staff','?any=1'))).any,true);
+  const seen=await expect(library('staff','?items=1'));
+  const roles=Object.fromEntries(seen.items.map(row=>[row.name,row.role]));
+  assert.deepEqual(roles,{'My folder':'editor',Notes:'editor',Plan:'editor',Rota:'commenter'});
+  assert.equal(seen.items.find(row=>row.id===plan.id).parent,null);
+  // They can keep working on their own files, but not restrict the team or open what others added.
+  await expect(library('staff',notes.id,'PATCH',{revision:0,content:{text:'Still mine'}}));
+  assert.equal((await library('staff',theirs.id,'PUT',{action:'share',staff_access:'none'})).status,403);
+  for(const id of [added.id,budget.id,team.id])assert.equal((await library('staff',id+'?edit=1')).status,404);
+  // The team keeps full access to everything.
+  const other=await expect(library('otherStaff','?items=1'));
+  assert.equal(other.items.find(row=>row.id===notes.id).role,'editor');
+  assert.equal((await library('outsider')).status,403);
 });
 
 test('people search matches names, or an exact email address only', async()=>{

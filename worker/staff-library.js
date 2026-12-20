@@ -85,16 +85,18 @@ const driveSettingsRow=db=>db.prepare(`SELECT refresh_cipher IS NOT NULL AS conn
   FROM library_drive WHERE id=1`).bind(maxFile,maxFile).first();
 export async function staffLibrary(request,env,identity,id,ctx){
   const url=new URL(request.url),tokens=linkTokens(request),staff=isStaff(identity);
-  // More asks whether a signed-in account outside staff has anything shared with it, by name or through a link this browser opened.
+  // More asks whether a signed-in account outside staff has anything shared with it, by name or through a link this browser opened,
+  // or anything it made itself (staff taken off the team keep their own files).
   if(!id&&request.method==='GET'&&url.searchParams.has('any')){
     if(!identity.email)throw new RequestError('Sign in to use ACS.',401);
     const any=staff||Boolean(await env.DB.prepare(`SELECT 1 FROM library_shares s JOIN staff_library l ON l.id=s.item_id WHERE s.user_id=? AND l.trashed_at IS NULL
+      UNION ALL SELECT 1 FROM staff_library WHERE creator=? AND trashed_at IS NULL
       UNION ALL SELECT 1 FROM staff_library WHERE link_token IN (SELECT value FROM json_each(?)) AND link_access IS NOT NULL AND trashed_at IS NULL LIMIT 1`)
-      .bind(identity.userId,JSON.stringify(tokens)).first());
+      .bind(identity.userId,identity.userId,JSON.stringify(tokens)).first());
     return json({any});
   }
-  // Staff see the Library. Anyone else sees only what is shared with them by name or opened through a link.
-  if(!staff&&!tokens.length&&!(identity.email&&await env.DB.prepare('SELECT 1 FROM library_shares WHERE user_id=? LIMIT 1').bind(identity.userId).first()))
+  // Staff see the Library. Anyone else sees only what is shared with them by name, opened through a link, or made by them.
+  if(!staff&&!tokens.length&&!(identity.email&&await env.DB.prepare('SELECT 1 FROM library_shares WHERE user_id=? UNION ALL SELECT 1 FROM staff_library WHERE creator=? LIMIT 1').bind(identity.userId,identity.userId).first()))
     throw new RequestError(identity.email?'Nothing in the Team Library is shared with you.':'Sign in to use ACS.',identity.email?403:401);
   if(request.method==='GET'&&url.pathname==='/api/staff/library/live'){
     return libraryRoom(env).fetch(new Request('https://library.internal/'));

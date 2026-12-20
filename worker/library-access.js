@@ -3,7 +3,9 @@ import {isStaff} from './roles.js';
 
 // Who may do what with a Library item. Each level includes the ones before it.
 // viewer: open and download. commenter: also comment. editor: also change, move, trash and share.
-// owner: also restrict staff access. The item's creator, the creator of a folder above it and administrators are owners.
+// owner: also restrict staff access. For staff, the item's creator and the creator of a folder above it are owners; administrators own everything.
+// People outside staff, including staff taken off the team, keep editing what they made themselves, but own nothing and see
+// nothing else inside their old folders unless it is shared with them.
 export const rank={viewer:1,commenter:2,editor:3,owner:4};
 export const atLeast=(role,needed)=>(rank[role]??0)>=rank[needed];
 const higher=(a,b)=>(rank[a]??0)>=(rank[b]??0)?a:b;
@@ -52,11 +54,13 @@ export function resolveRoles(rows,shares,identity,tokens=[]){
     if(row.link_token&&links.has(row.link_token)&&(row.link_access==='public'||row.link_access==='accounts'&&signedIn)){
       link=higher(link,signedIn?row.link_role:'viewer');
     }
-    const owner=Boolean(identity.admin||(user&&row.creator===user)||above?.owner);
+    const made=Boolean(signedIn&&user&&row.creator===user);
+    const owner=Boolean(identity.admin||staff&&(made||above?.owner));
     let role=owner?'owner':null;
     if(!role){
       role=higher(staff&&staffAccess!=='none'?staffAccess:null,explicit);
       role=higher(role,link);
+      if(made)role=higher(role,'editor');
       if(!signedIn&&role)role='viewer';
     }
     const result={role:role||null,staff:staffAccess,inheritedStaff,explicit,link,owner};
