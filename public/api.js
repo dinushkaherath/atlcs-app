@@ -97,6 +97,7 @@ export function staffEditHistory(user,term){
   return history;
 }
 export async function clearAccountCache(account=deviceAccount){
+  for(const key of [...swrMemory.keys()])if(!account||key.startsWith(privateDataPrefix+account+' '))swrMemory.delete(key);
   if(!account)return;
   if(deviceAccount===account){
     deviceAccount=null;
@@ -220,7 +221,31 @@ export const sendUploadPart=(path,body,signal,timeoutMs=180000)=>requestJSON('/a
 // Shared content (catalogs, Home, events) waits this long for the network before showing the copy saved last time;
 // the live answer is still saved for the next visit.
 const quickSaved=800;
-async function cachedData(path,init,cacheName,account,{quick=false}={}){
+// In-memory stale-while-revalidate on top of cachedDataInner: repeat
+// navigations within the TTL render from memory with zero requests, and
+// concurrent calls for the same path share one in-flight fetch. The
+// quick-saved race and offline snapshot behavior below are unchanged.
+const swrMemory=new Map();
+const swrTtlMs=path=>publicData.test(path)||path.startsWith('events?')?60000:30000;
+async function cachedData(path,init,cacheName,account,options={}){
+  const memoryKey=cacheName+' '+path;
+  const hit=swrMemory.get(memoryKey);
+  if(hit&&!init.signal?.aborted){
+    if(hit.promise)return hit.promise;
+    if(Date.now()-hit.time<swrTtlMs(path))return hit.data;
+  }
+  const promise=cachedDataInner(path,init,cacheName,account,options);
+  swrMemory.set(memoryKey,{promise,time:Date.now()});
+  try{
+    const data=await promise;
+    if(swrMemory.get(memoryKey)?.promise===promise)swrMemory.set(memoryKey,{data,time:Date.now()});
+    return data;
+  }catch(error){
+    if(swrMemory.get(memoryKey)?.promise===promise)swrMemory.delete(memoryKey);
+    throw error;
+  }
+}
+async function cachedDataInner(path,init,cacheName,account,{quick=false}={}){
   const url=new URL('/api/'+path,location.origin);
   const cache=await caches.open(cacheName).catch(()=>null);
   const cacheURL=new URL(url);

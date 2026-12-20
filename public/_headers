@@ -4,3 +4,24 @@
   X-Frame-Options: DENY
   Permissions-Policy: geolocation=(), payment=()
   Content-Security-Policy: script-src 'self' https://www.youtube.com https://s.ytimg.com;  frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'
+
+# Static assets: HTTP cache as a second layer under the service worker.
+# Short max-age + stale-while-revalidate: repeat visits render instantly,
+# updates land in the background. HTML/version stay revalidated.
+# /assets/* is intentionally excluded: Bible/song assets there are auth-gated.
+/features/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/styles/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/vendor/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/*.js
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/*.css
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/index.html
+  Cache-Control: no-cache
+/version.json
+  Cache-Control: no-store
+/sw.js
+  Cache-Control: no-cache

@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const headers=read('public/_headers'),api=read('public/api.js'),app=read('public/app.js');
+assert.match(headers,/\/features\/\*\n  Cache-Control: public, max-age=3600, stale-while-revalidate=86400/);
+assert.match(headers,/\/index\.html\n  Cache-Control: no-cache/);
+assert.match(headers,/\/version\.json\n  Cache-Control: no-store/);
+assert.doesNotMatch(headers,/^\/assets\/\*/m,'auth-gated assets must not be shared-cached');
+assert.match(api,/const swrMemory=new Map\(\)/);
+assert.match(api,/async function cachedDataInner\(/,'upstream quick-saved path preserved');
+assert.match(api,/const quickSaved=800;/);
+assert.match(api,/export function holdWork/,'upstream held-work API preserved');
+assert.match(app,/const UNREAD_POLL_MS=30000;/);
+console.log('perf-caching: 9 assertions passed');

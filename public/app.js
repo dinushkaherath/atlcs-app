@@ -56,7 +56,7 @@ document.querySelectorAll('[data-icon]').forEach(el=>{el.innerHTML=icon(el.datas
 const messageLink=document.querySelector('.header-messages');
 let morningRevivalActive=false;
 // Poll only while visible; push and successful read events bypass the interval.
-const UNREAD_POLL_MS=10000;
+const UNREAD_POLL_MS=30000; // push/read events bypass this; 10s polling was a request every navigation-scale interval
 let unreadRequest,unreadChecked=0,unreadAgain=false,unreadGeneration=0,unreadInterval=UNREAD_POLL_MS,unreadSample;
 const messageBadge=document.createElement('span');
 messageBadge.className='header-unread';messageBadge.hidden=true;
