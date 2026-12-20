@@ -7,7 +7,7 @@ import {chordShape,chordDiagram,guitaleleGuitarShape,pianoDiagram,pianoVoicingLa
 import {arrangeSong,transpose} from './transpose.js';
 import {songLyrics,songVersions} from '../song-lyrics.js';
 import {songLanguageLabel,hymnalBooks,hymnalDestination} from '../songbase-data.js';
-import {songCatalog,offlineSong,offlineLibraryStatus,hymnSongId,hymnQuery,searchSongs,syncSongbase} from './offline-library.js';
+import {songCatalog,offlineSong,songTranslations,offlineLibraryStatus,hymnSongId,hymnQuery,searchSongs,syncSongbase} from './offline-library.js';
 import {contentRows} from '../account-content.js';
 import {communitySongPath,songMediaURL} from '../song-media.js';
 import {api} from '../api.js';
@@ -507,6 +507,24 @@ function showSong(view,id,searchPhrase) {
       area.querySelector('[data-song-retry]').onclick=loadSong;
     });
   }
+  // Songs Songbase links as the same song in other languages open from a
+  // language menu in place of the plain language name.
+  function showTranslations(song){
+    const slot=area.querySelector('[data-song-language]');
+    songTranslations(id,song.links).then(others=>{
+      if(!others.length||!slot.isConnected)return;
+      const counts=new Map();
+      for(const other of [{lang:song.language},...others])counts.set(other.lang,(counts.get(other.lang)||0)+1);
+      const label=other=>songLanguageLabel(other.lang)+(counts.get(other.lang)>1?' · '+other.title:'');
+      const select=document.createElement('select');
+      select.className='song-language';
+      select.setAttribute('aria-label','Language: open this song in another language');
+      select.innerHTML='<option value="'+esc(id)+'" selected>'+esc(label({lang:song.language,title:song.title}))+'</option>'+
+        others.map(other=>'<option value="'+esc(other.id)+'">'+esc(label(other))+'</option>').join('');
+      select.onchange=()=>{location.hash='#songs/'+select.value;};
+      slot.replaceChildren(select);
+    }).catch(()=>{});
+  }
   function renderSong(song) {
     if (!area.isConnected) return;
     rememberSong(id,song.title);
@@ -520,7 +538,7 @@ function showSong(view,id,searchPhrase) {
     const langLabel=songLanguageLabel(song.language);
     const versionPicker=versions.length>1?`<label class="field">Version<select data-song-version>${versions.map((v,i)=>`<option value="${i}">${esc(v.label)}</option>`).join('')}</select></label>`:'';
     const editButton=custom?iconButton('edit','Edit',{attributes:'data-song-edit aria-haspopup="dialog"'}):'';
-    area.innerHTML=`<div class="page-heading song-heading"><h1>${esc(song.title)}</h1><p class="muted">${esc(song.hymnNumber?'Hymn #'+song.hymnNumber+' · '+langLabel:langLabel)}</p></div>
+    area.innerHTML=`<div class="page-heading song-heading"><h1>${esc(song.title)}</h1><p class="muted">${esc(song.hymnNumber?'Hymn #'+song.hymnNumber+' · ':'')}<span data-song-language>${esc(langLabel)}</span></p></div>
       ${song.cached?'<p role="status" class="muted">Songbase is having trouble responding. Showing a recently saved copy.</p>':''}
       <div class="song-tools" role="group" aria-label="Song controls">
         <div class="song-item-actions">
@@ -559,6 +577,7 @@ function showSong(view,id,searchPhrase) {
       edit.onclick=()=>editCustomSong(edit,id,loadSong,()=>{location.hash='songs';});
     }
     if(custom||sharedId)renderPracticeFiles(song);
+    else showTranslations(song);
     area.querySelector('[data-share-route]')?.setAttribute('aria-keyshortcuts','s');
     const favorite=area.querySelector('[data-favorite]');
     if(favorite){

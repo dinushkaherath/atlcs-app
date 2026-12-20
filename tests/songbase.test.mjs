@@ -214,7 +214,7 @@ test('Songbase detail offers retry and can still render and transpose cached lyr
   area.querySelector('[data-song-retry]').onclick();
   await render();
   assert.match(area.innerHTML,/recently saved copy/);
-  assert.match(area.innerHTML,/<p class="muted">E\/K<\/p>/);
+  assert.match(area.innerHTML,/<p class="muted"><span data-song-language>E\/K<\/span><\/p>/);
   assert.equal((area.innerHTML.match(/data-share-route=/g)||[]).length,1);
   assert.match(area.innerHTML,/data-share-route="#songs\/303"/);
   assert.doesNotMatch(area.innerHTML,/Share hymn #/);

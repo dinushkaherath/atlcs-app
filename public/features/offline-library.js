@@ -253,12 +253,25 @@ export async function offlineSong(id){
   const saved=await savedLibrary();
   const song=Array.isArray(saved?.songs)?saved.songs.find(s=>String(s.id)===id):null;
   if(!song&&globalThis.navigator?.onLine===false)throw Error('Open ACS with internet to download the full Songbase library first.');
-  const detail=song?{title:song.title,language:song.lang,lyrics:song.lyrics}:await requestJSON('/api/songs/'+id,{cache:'no-store'});
+  const detail=song?{title:song.title,language:song.lang,lyrics:song.lyrics,...(song.links?{links:song.links}:{})}:await requestJSON('/api/songs/'+id,{cache:'no-store'});
   const lang=detail.language;
   const index=lang==='english'?indexFrom(saved)||await hymnalIndex():null;
   const books=Object.hasOwn(translatedBooks,lang)?await translatedHymnals(saved):null;
   const number=hymnNumber(id,lang,index,books);
   return number?{...detail,hymnNumber:number}:detail;
+}
+// The same song in other languages: Songbase's links in either direction,
+// and the songs those link to, named from the saved library or the bundled index.
+export async function songTranslations(id,links=[]){
+  const saved=await savedLibrary();
+  const songs=Array.isArray(saved?.songs)?saved.songs:await requestJSON('/assets/song-index.json').catch(()=>[]);
+  const byId=new Map(songs.map(song=>[song.id,song]));
+  const own=Number(id),related=new Set(links);
+  for(const link of links)for(const next of byId.get(link)?.links||[])related.add(next);
+  for(const song of songs)if(song.links?.includes(own))related.add(song.id);
+  related.delete(own);
+  return [...related].map(link=>byId.get(link)).filter(Boolean).map(({id,title,lang})=>({id,title,lang}))
+    .sort((a,b)=>a.lang.localeCompare(b.lang)||a.title.localeCompare(b.title));
 }
 export async function offlineLibraryStatus(){
   const saved=await savedLibrary();

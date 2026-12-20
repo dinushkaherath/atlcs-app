@@ -1,6 +1,6 @@
 import { RequestError } from './common.js';
 import { json } from './http.js';
-import {mergeSongbase} from '../public/songbase-data.js';
+import {mergeSongbase,songLinks} from '../public/songbase-data.js';
 
 const freshFor=15*60*1000;
 const retainFor=60*60*1000;
@@ -37,7 +37,8 @@ export function readSongbasePage(page) {
 function readSong(page,id) {
   const song=readSongbasePage(page)?.preloaded_song;
   if(String(song?.id)===id&&typeof song.title==='string'&&typeof song.lang==='string'&&typeof song.lyrics==='string'){
-    return {title:song.title,language:song.lang,lyrics:song.lyrics};
+    const links=songLinks(song.language_links).filter(link=>String(link)!==id);
+    return {title:song.title,language:song.lang,lyrics:song.lyrics,...(links.length?{links}:{})};
   }
   throw new SongbaseError('Songbase returned an unreadable song.',502);
 }
@@ -148,7 +149,7 @@ async function boundedLibrary(response){
 }
 function fullPayload(next,m){
   return {fullSnapshot:true,backendRevision:m.revision,backendSyncedAt:m.checkedAt,
-    songs:next.songs,books:next.books||[],destroyed:{songs:[],books:[]},songCount:next.songs.length,
+    songs:next.songs,books:next.books||[],...(next.linked?{linked:true}:{}),destroyed:{songs:[],books:[]},songCount:next.songs.length,
     data_updated_between:[null,new Date(next.cursor).toISOString()]};
 }
 // The existing five-minute Cron trigger initializes the catalog, retries failures,
@@ -159,7 +160,7 @@ export async function syncSongbaseBackend(env,now=Date.now()){
   if(m&&now>=m.checkedAt&&now-m.checkedAt<syncInterval)return;
   let previous=null;
   if(m){
-    try{const stored=await bucket.get(SONGBASE_KEY);if(stored&&stored.etag===head.etag){previous=mergeSongbase(null,await boundedLibrary(stored));if(previous.cursor!==m.cursor||previous.songs.length!==m.count)previous=null;}}
+    try{const stored=await bucket.get(SONGBASE_KEY);if(stored&&stored.etag===head.etag){previous=mergeSongbase(null,await boundedLibrary(stored));if(previous.cursor!==m.cursor||previous.songs.length!==m.count||!previous.linked)previous=null;}}
     catch{/* An invalid cache is repaired from a full snapshot. */}
   }
   let next;

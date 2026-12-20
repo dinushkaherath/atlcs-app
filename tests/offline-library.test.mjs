@@ -172,3 +172,26 @@ test('a device ahead of the backend falls back to the live Songbase delta',async
  assert.equal(fetch.mock.callCount(),2);
  assert.equal((await offlineSong('493')).title,'Latest');
 });
+
+test('language links are kept, and catalogs saved without them are marked unlinked',()=>{
+ const linked=mergeSongbase(null,payload([{...song(1),language_links:[2,1,2,-3,'x']},{...song(2),lang:'español',language_links:[]}],[],2));
+ assert.deepEqual(linked.songs[0].links,[2]);assert.equal('links' in linked.songs[1],false);assert.equal(linked.linked,true);
+ const stored=mergeSongbase(null,{...payload(linked.songs,[],2),fullSnapshot:true,linked:true});
+ assert.deepEqual(stored.songs[0].links,[2]);assert.equal(stored.linked,true);
+ const old=mergeSongbase(null,{...payload([song(1)],[],1),fullSnapshot:true});
+ assert.equal(old.linked,undefined);
+ assert.equal(mergeSongbase(old,payload([song(1)],[],1,'2026-12-02T00:00:00Z')).linked,undefined);
+});
+
+test('songTranslations follows links both ways and names songs from the saved library',async t=>{
+ const library={cursor:1,linked:true,songs:[{...song(1,'Hallelujah'),links:[2]},{...song(2,'Aleluya'),lang:'español',links:[3]},{...song(3,'할렐루야'),lang:'한국어'},{...song(4,'Halleluja'),lang:'deutsch',links:[1]},song(5,'Other')]};
+ const entries=new Map([['/assets/songbase-offline-library-v1.json',Response.json(library)]]);
+ const original=Object.getOwnPropertyDescriptor(globalThis,'caches');
+ Object.defineProperty(globalThis,'caches',{configurable:true,value:{open:async()=>({match:async key=>entries.get(key)?.clone(),put:async()=>{}})}});
+ t.after(()=>original?Object.defineProperty(globalThis,'caches',original):delete globalThis.caches);
+ const {songTranslations,offlineSong}=await import('../public/features/offline-library.js?translations');
+ const detail=await offlineSong('1');
+ assert.deepEqual(detail.links,[2]);
+ assert.deepEqual((await songTranslations('1',detail.links)).map(s=>s.id),[4,2,3]);
+ assert.deepEqual(await songTranslations('5',[]),[]);
+});

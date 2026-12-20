@@ -73,3 +73,14 @@ test('unexpected upstream redirects are rejected without following them',async t
  await assert.rejects(songLibrary(url()),/redirected the library request/);
  assert.equal(fetch.mock.callCount(),1);
 });
+test('an R2 catalog saved without language links is replaced by a full snapshot',async t=>{
+ const bucket=fakeBucket(),env={SONGBASE_BUCKET:bucket};
+ const old={fullSnapshot:true,songs:[song(1)],books:[],destroyed:{songs:[],books:[]},songCount:1,data_updated_between:[null,new Date(start).toISOString()]};
+ await bucket.put(SONGBASE_KEY,JSON.stringify(old),{onlyIf:new Headers({'If-None-Match':'*'}),customMetadata:{revision:'00000000-0000-0000-0000-000000000000',checkedAt:String(start),cursor:String(start),count:'1'}});
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async input=>{calls.push(input);return Response.json(payload([{...song(1),language_links:[9]}],1,start+hour));});
+ await syncSongbaseBackend(env,start+hour);
+ assert.deepEqual(calls,['https://songbase.life/api/v2/app_data']);
+ const next=await (await songLibrary(url('00000000-0000-0000-0000-000000000000'),env)).json();
+ assert.equal(next.fullSnapshot,true);assert.equal(next.linked,true);assert.deepEqual(next.songs[0].links,[9]);
+});
