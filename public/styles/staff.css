@@ -979,6 +979,9 @@ details.staff-coord-group>summary h3{display:inline}
 .library-search input{width:100%;min-height:44px;padding:.5rem .9rem .5rem 2.5rem;border:1px solid transparent;border-radius:999px;background:var(--surface-muted);color:var(--ink)}
 .library-search input:focus{background:var(--panel);border-color:var(--staff-nav);outline:none}
 .library .library-search select{min-height:44px;max-width:9.5rem;border-radius:999px;padding-inline:.9rem}
+/* The folder path, title and column or selection toolbar stay in view while the list scrolls. */
+.library-bar{position:sticky;top:0;z-index:3;display:grid;gap:.6rem;background:var(--panel);margin-top:-.6rem;padding-top:.6rem}
+.library-item{scroll-margin-top:calc(var(--library-bar,0px) + 8px)}
 .library-place{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem .25rem;min-height:44px}
 .library-place nav,.library-path{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem;min-width:0}
 .library-place nav[hidden]{display:none}
@@ -1006,14 +1009,17 @@ details.staff-coord-group>summary h3{display:inline}
 .library-heads [data-sort=date]{grid-column:4}
 .library-heads [data-sort=size]{grid-column:5}
 .library-heads select{display:none}
-.library-columns.selecting{display:flex;background:color-mix(in srgb,var(--staff-nav) 10%,var(--panel));border-radius:.8rem;border-bottom-color:transparent;color:var(--ink)}
+.library-columns.selecting{display:flex;align-items:center;gap:.15rem;background:color-mix(in srgb,var(--staff-nav) 10%,var(--panel));border-radius:999px;border-bottom-color:transparent;color:var(--ink);padding-inline:.25rem .5rem}
 .library-columns.selecting .library-heads{display:none}
-.library-columns.selecting .library-check span{display:inline;font-weight:700}
-.library-columns [data-actions]{gap:.2rem}
+.library-columns.selecting .library-check{gap:.6rem;padding:0 .55rem 0 .35rem;margin-right:.35rem;border-right:1px solid var(--line);min-width:0}
+.library-columns.selecting .library-check span{display:inline;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+/* Clear comes first, as in Google Drive, so the toolbar's buttons join the row. */
+.library-columns.selecting [data-actions]{display:contents}
+.library-columns [data-action=clear]{order:-1}
 .library-columns:not(.selecting) [data-actions]{display:none}
-.library-columns [data-actions] .icon-button{border-color:transparent;background:transparent}
-.library-columns [data-actions] .button{background:transparent;border-color:transparent;font-size:.86rem;min-height:36px}
-.library-columns [data-actions] .button:hover{background:color-mix(in srgb,currentColor 9%,transparent)}
+.library-columns [data-actions] .icon-button{flex:none;min-width:40px;min-height:40px;border-color:transparent;background:transparent;border-radius:50%}
+.library-columns [data-actions] .icon-button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+.library-columns [data-actions] svg{width:1.2rem;height:1.2rem}
 .library-list{list-style:none;margin:-.6rem 0 0;padding:0}
 .library-item{min-height:52px;border-bottom:1px solid var(--line);cursor:pointer}
 .library-item:hover{background:var(--surface-muted)}
@@ -1068,8 +1074,7 @@ details.staff-coord-group>summary h3{display:inline}
   .library .library-views :is(a,button){border:1px solid var(--line);min-height:40px;padding:.3rem .75rem;gap:.4rem;font-size:.88rem}
   .library-views svg{width:1rem;height:1rem}
   .library-search{order:0}
-  .library-place{order:3}
-  .library-columns{order:4}
+  .library-bar{order:3}
   .library [role=status]{order:5}
   .library-list{order:6;margin-top:-.7rem}
   .library-foot{order:7}
@@ -1078,11 +1083,10 @@ details.staff-coord-group>summary h3{display:inline}
   .library-columns:not(.selecting) .library-check span{display:inline}
   .library-heads button{display:none}
   .library-heads select{display:block;min-height:36px;border-color:transparent;font-size:.86rem}
-  .library-columns [data-actions] .button span{display:none}
-  .library-columns.selecting{gap:.25rem}
-  .library-columns [data-actions]{flex-wrap:nowrap;gap:0}
-  .library-columns [data-actions] :is(.button,.icon-button){min-width:42px;min-height:44px;padding:0;border-color:transparent;background:transparent}
-  .library-columns [data-actions] svg{width:1.2rem;height:1.2rem}
+  .library-columns.selecting{gap:0;justify-content:start}
+  .library-columns [data-actions] .icon-button{min-width:42px;min-height:44px;padding:0}
+  .library-columns [data-actions] [data-wide]{display:none}
+  .library-bar{margin-top:0;padding-top:.35rem}
   .library-item{grid-template-columns:1.15rem minmax(0,1fr) auto;padding-inline:.3rem}
   .library-when,.library-size{display:none}
   .library-meta{display:block}

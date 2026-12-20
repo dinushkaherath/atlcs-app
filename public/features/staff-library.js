@@ -73,17 +73,17 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     <div class="library-main">
     <div class="library-search"><label>${icon('search')}<input type="search" placeholder="${trash?'Search trash':hear?'Search recordings':'Search all files and folders'}" aria-label="${trash?'Search trash':hear?'Search recordings':'Search all files and folders'}"></label>
     <select data-type-filter aria-label="File type">${Object.entries(typeFilters).map(([id,label])=>`<option value="${id}">${label}</option>`).join('')}</select></div>
-    <div class="library-place"><nav aria-label="Folder path"></nav><div class="library-title"></div></div>
+    <div class="library-bar"><div class="library-place"><nav aria-label="Folder path"></nav><div class="library-title"></div></div>
     <div class="library-columns"><label class="library-check"><input type="checkbox" data-all> <span></span></label>
       <div class="library-heads">${[['name','Name'],['date','Modified'],['size','Size']].map(([id,label])=>`<button type="button" data-sort="${id}">${label}<span aria-hidden="true"></span></button>`).join('')}
       <select data-order aria-label="Sort by">${Object.entries(sorts).map(([id,label])=>`<option value="${id}" ${id===order?'selected':''}>${label}</option>`).join('')}</select></div>
-      <div class="staff-row" data-actions></div></div>
+      <div class="staff-row" data-actions role="toolbar" aria-label="Selected items"></div></div></div>
     <div role="status"></div><ul class="library-list"></ul><button type="button" class="button outline library-more" data-show-more hidden></button>
     <div class="library-foot"><small class="muted">${sharedMode?'You see only what has been shared with you. What you can do depends on the access you were given.':
       'Staff can open and edit everything unless a folder is restricted. Use Share to add people outside staff, restrict a folder or make a link. Every change is recorded in Activity.'}</small>
     <details class="library-keys"><summary>Keyboard shortcuts</summary>
     <p>↑ / ↓ move between items. Home / End jump to the first or last. Space toggles selection. Enter opens an item. → opens a folder and ← goes up.</p>
-    <p>Shift + ↑ / ↓ extends a range. Shift-click selects a range. Shift-drag across rows to select them. Ctrl/⌘-click toggles individual items. Right-click opens an item’s menu.</p>
+    <p>Click a row to select it, double-click to open it. Shift + ↑ / ↓ extends a range. Shift-click selects a range. Shift-drag across rows to select them. Ctrl/⌘-click toggles individual items. Right-click opens an item’s menu.</p>
     <p>Ctrl/⌘ + A selects all visible items. Esc clears selection. / searches. From search, press ↓ to browse results.</p>
     ${trash?'':('<p>D downloads files. '+(hear?'':'F2 renames one item. M moves items. Delete asks before trashing. Shift + N creates a folder. Drag selected items onto a folder or the folder path to move them.')+'</p>')}</details></div></div></section>`;
   const panel=content.querySelector('.library'),find=s=>panel.querySelector(s);
@@ -131,17 +131,29 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     all.disabled=!rows.length;
     all.setAttribute('aria-label','Select all '+rows.length);
     find('.library-check span').textContent=count?count+' selected':rows.length+(rows.length===1?' item':' items');
-    const button=(key,label,glyph)=>`<button type="button" class="button outline ${key==='trash'?'danger':''}" data-action="${key}" title="${label}">${icon(glyph)}<span>${label}</span></button>`;
-    find('.library-columns').classList.toggle('selecting',Boolean(count));
-    find('[data-actions]').innerHTML=count?[
-      editable&&!trash?button('move','Move','folder'):'',
-      !trash&&items.every(row=>row.bytes!==null)?button('download',count>1?'Download ZIP':'Download','download'):'',
-      editable&&!trash&&count===1?button('rename','Rename','edit'):'',
-      !trash&&!guest?button(items.every(row=>row.starred)?'unstar':'star',items.every(row=>row.starred)?'Remove star':'Star','star'):'',
-      editable?button(trash?'restore':'trash',trash?'Restore':'Trash',trash?'undo':'trash'):'',
-      trash&&editable&&items.every(row=>!row.held_at)?button('delete','Delete forever','trash'):'',
-      iconButton('x','Clear selection',{attributes:'data-action="clear"'})
+    // A toolbar like Google Drive's: clear, the count, then icons with their names as tooltips. Less common actions are under More.
+    const button=(key,label,glyph,{wide=false,danger=false,menu=false}={})=>iconButton(glyph,label,{danger,attributes:`data-action="${key}"${wide?' data-wide':''}${menu?' aria-haspopup="menu" aria-expanded="false"':''}`});
+    const files=items.every(row=>row.bytes!==null),starred=items.every(row=>row.starred);
+    const html=count?[
+      button('clear','Clear selection','x'),
+      !trash&&!hear&&count===1?button('share',guest?'Share link':'Share','share',{wide:true}):'',
+      !trash&&files?button('download',count>1?'Download ZIP':'Download','download'):'',
+      editable&&!trash?button('move','Move','move'):'',
+      editable&&!trash&&count===1?button('rename','Rename','edit',{wide:true}):'',
+      !trash&&!guest&&!hear?button(starred?'unstar':'star',starred?'Remove star':'Star','star',{wide:true}):'',
+      editable&&!trash?button('trash','Move to trash','trash'):'',
+      trash&&editable?button('restore','Restore','undo'):'',
+      trash&&editable&&items.every(row=>!row.held_at)?button('delete','Delete forever','trash',{danger:true}):'',
+      !trash&&(count===1||!guest&&!hear)?button('more','More actions','ellipsis',{menu:true}):''
     ].join(''):'';
+    find('.library-columns').classList.toggle('selecting',Boolean(count));
+    const bar=find('[data-actions]');
+    if(bar.dataset.html!==html){
+      // Keep keyboard focus on the same control when the toolbar changes, such as Star becoming Remove star.
+      const had=bar.contains(document.activeElement)&&document.activeElement.dataset.action;
+      bar.innerHTML=html;bar.dataset.html=html;
+      if(had)(bar.querySelector(`[data-action="${{star:'unstar',unstar:'star'}[had]??had}"]`)??bar.querySelector(`[data-action="${had}"]`)??bar.querySelector('[data-action]'))?.focus({preventScroll:true});
+    }
     for(const box of list.querySelectorAll('input'))box.checked=selected.has(box.value);
   }
   function focusRow(index){
@@ -283,6 +295,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   }
   function draw(){
     memory={user:me.user,mode:root,data};
+    const anchorRow=rows[anchor]?.id;
     const focused=list.contains(document.activeElement)&&document.activeElement.closest('[data-row]')?.dataset.row;
     const storage=data.storage,items=hear?storage?.files??[]:data.items;
     byId=new Map(items.map(row=>[row.id,row]));
@@ -329,7 +342,10 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       head.setAttribute('aria-label','Sort by '+head.firstChild.textContent.toLowerCase()+(by===up?', ascending':by===down?', descending':''));
     }
     sort.hidden=recent;
-    selected.clear();anchor=null;
+    // Selection stays through redraws (rename, star, live updates) for the items still shown.
+    const visible=new Set(rows.map(row=>row.id)),anchorId=anchorRow;
+    for(const id of selected)if(!visible.has(id))selected.delete(id);
+    anchor=anchorId&&visible.has(anchorId)?rows.findIndex(row=>row.id===anchorId):null;
     list.innerHTML=rows.map(row=>{
       // A shortcut looks and opens like what it points at.
       const shortcut=row.kind==='shortcut',to=shortcut?byId.get(row.target):row,lost=shortcut&&(!to||to.trashed_at);
@@ -618,6 +634,20 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       ...(can&&!row.held_at?['-',{label:'Move to trash',icon:icon('trash'),danger:true,run:wrap(()=>act('trash',[row]))}]:[])
     ].filter(Boolean),panel);
   }
+  // More in the selection toolbar: the item's own menu for one item, and what applies to all of them for several.
+  function selectionMenu(items,button){
+    if(!items.length)return;
+    if(items.length===1)return itemMenu(items[0],button);
+    const can=items.every(row=>row.editable),starred=items.every(row=>row.starred);
+    const wrap=work=>()=>Promise.resolve(work()).catch(report);
+    openMenu(button,'More actions for '+items.length+' items',[
+      {label:starred?'Remove star':'Star',icon:icon('star'),run:wrap(()=>act(starred?'unstar':'star',items))},
+      can?{label:'Color…',icon:icon('highlight'),run:()=>colorDialog(dialogs,items,refresh)}:null,
+      can?{label:'Labels…',icon:icon('bookmark'),run:()=>labelsDialog(dialogs,items,knownLabels(),refresh)}:null,
+      me.admin?{label:items.every(row=>row.held_at)?'Release hold':'Place a hold',note:'Keep from deletion',icon:icon('shield'),run:()=>holdDialog(dialogs,items,refresh)}:null,
+      ...(can&&items.every(row=>!row.held_at)?['-',{label:'Move to trash',icon:icon('trash'),danger:true,run:wrap(()=>act('trash',items))}]:[])
+    ].filter(Boolean),panel);
+  }
   const refresh=()=>run(async()=>'Saved.');
   const knownLabels=()=>[...new Set(data.items.flatMap(row=>row.labels??[]))].sort();
   async function keepOffline(row){
@@ -855,8 +885,10 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     });
   }
   find('[data-actions]').onclick=event=>{
-    const action=event.target.closest('[data-action]')?.dataset.action;
-    if(action)act(action,picked()).catch(report);
+    const button=event.target.closest('[data-action]'),action=button?.dataset.action;
+    if(action==='share')share(picked()[0],button);
+    else if(action==='more')selectionMenu(picked(),button);
+    else if(action)act(action,picked()).catch(report);
   };
   all.onchange=()=>{selected.clear();if(all.checked)for(const row of rows)selected.add(row.id);anchor=null;actions();};
   // Keep Shift-drag separate from native drag-to-move. Defer toolbar
@@ -918,11 +950,24 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       setTimeout(()=>{box.checked=selected.has(box.value);},0);
     }
   },true);
+  let lastPointer='mouse';
+  list.addEventListener('pointerdown',event=>{lastPointer=event.pointerType||'mouse';},listen);
+  list.ondblclick=event=>{
+    const item=event.target.closest('[data-row]');
+    if(!item||trash||event.target.closest('a,button,input')||event.shiftKey||event.ctrlKey||event.metaKey)return;
+    item.querySelector('.library-link')?.click();
+  };
+  // A click on the empty space around the list clears the selection.
+  find('.library-main').addEventListener('click',event=>{
+    if(selected.size&&(event.target===list||event.target.matches('.library-main,.library-foot,.library-empty')))act('clear',[]);
+  },listen);
   list.oncontextmenu=event=>{
     const row=byId.get(event.target.closest('[data-row]')?.dataset.row);
     if(!row||trash||busy||event.shiftKey||event.pointerType==='touch')return;
     event.preventDefault();
-    itemMenu(row,{x:event.clientX,y:event.clientY,opener:event.target.closest('[data-row]').querySelector('[data-more]')});
+    if(!selected.has(row.id)){selected.clear();selected.add(row.id);anchor=rows.indexOf(row);actions();}
+    const point={x:event.clientX,y:event.clientY,opener:event.target.closest('[data-row]').querySelector('[data-more]')};
+    selected.size>1?selectionMenu(picked(),point):itemMenu(row,point);
   };
   list.onclick=event=>{
     const create=event.target.closest('[data-new]');
@@ -931,7 +976,11 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     if(!item)return;
     const row=byId.get(item.dataset.row),link=event.target.closest('a');
     if(!event.target.closest('a,button,input')){
-      item.querySelector(trash?'input':'.library-link')?.click();
+      // As in Google Drive, a click on a row selects it and a double-click opens it. A tap opens it.
+      if(lastPointer==='touch'&&!trash){item.querySelector('.library-link')?.click();return;}
+      const index=rows.indexOf(row);
+      selected.clear();selected.add(row.id);anchor=index;
+      actions();focusRow(index);
       return;
     }
     const more=event.target.closest('[data-more]');
@@ -1217,6 +1266,13 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     }catch{/* Keep the last successful inventory on screen. */}
   },60000);
   listen.signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
+  // Rows reached by keyboard scroll clear of the pinned path and toolbar.
+  const pinned=find('.library-bar');
+  if(window.ResizeObserver){
+    const measure=new ResizeObserver(()=>panel.style.setProperty('--library-bar',pinned.offsetHeight+'px'));
+    measure.observe(pinned);
+    listen.signal.addEventListener('abort',()=>measure.disconnect(),{once:true});
+  }
   draw();
   if(opening){
     const row=rows.find(item=>item.id===opening);

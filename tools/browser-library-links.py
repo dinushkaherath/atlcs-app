@@ -19,13 +19,13 @@ def f(page,base,ids,out):
         form.get_by_label('Web address').fill('example.com/a%d'%width);form.get_by_label('Name (optional)').fill(name)
         g.screenshot(path=out/('link-new-%d.png'%width));form.get_by_role('button',name='Create',exact=True).click()
         expect(row(name)).to_be_visible();expect(g.locator('dialog[open]')).to_have_count(0)
-        # A click, a click on the rest of the row, Enter and the menu each open the site in a new tab.
+        # A click on the name, a double-click on the rest of the row, Enter and the menu each open the site in a new tab.
         def opens(work,path):
             with g.context.expect_page() as tab: work()
             tab.value.wait_for_load_state();assert tab.value.url=='https://example.com/'+path,tab.value.url;tab.value.close()
         opens(lambda:row(name).get_by_role('link').click(),'a%d'%width)
         if width==1200:
-            opens(lambda:row(name).locator('.library-when').click(),'a1200')
+            opens(lambda:row(name).locator('.library-when').dblclick(),'a1200')
             row(name).get_by_role('checkbox').focus();opens(lambda:g.keyboard.press('Enter'),'a1200')
         def menu(item): row(name).get_by_role('button',name='Actions').click();g.screenshot(path=out/('link-menu-%d.png'%width));g.get_by_role('menuitem',name=item,exact=True).click()
         opens(lambda:menu('Open'),'a%d'%width)
