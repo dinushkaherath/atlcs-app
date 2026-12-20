@@ -1,3 +1,4 @@
+import {wheelSwipes} from '../wheel-swipe.js';
 // Zoom and pan for one picture, drawn with transforms so pinching stays smooth.
 // The frame clips; the layer holds the picture (and its preview) at the fitted size,
 // and is moved and scaled. With the picture at fit size, drags become swipes:
@@ -5,11 +6,9 @@
 // With zoomable false (videos) only those swipes and taps remain, and a tap is reported at once.
 const tapSlop=10,tapTime=300,doubleSlop=30,axisSlop=8;
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
-// One two-finger sideways swipe moves one item. A trackpad keeps sending wheel events for a second or
-// so after the fingers lift, and each item gets a new stage, so the swipe is tracked here across
-// stages: a new swipe starts only once the wheel has been quiet for a moment.
-const wheelQuiet=220,wheelDistance=90;
-const wheel={sum:0,last:0,done:false};
+// Each item gets a new stage, so the trackpad swipe is tracked across stages: its momentum tail
+// must not move on to further items.
+const wheel=wheelSwipes();
 
 export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwipeDrag,onSwipe,onDismissDrag,onDismiss,onSwipeUp,onTap}={}){
   let natural={width:width||0,height:height||0},fit={x:0,y:0,w:0,h:0},box={w:0,h:0};
@@ -214,12 +213,8 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
       tx=clampTo(tx-event.deltaX*unit,x);ty=clampTo(ty-event.deltaY*unit,y);paint(false);return;
     }
     if(Math.abs(event.deltaX)>Math.abs(event.deltaY)){
-      const now=performance.now();
-      if(now-wheel.last>wheelQuiet){wheel.sum=0;wheel.done=false;}
-      wheel.last=now;
-      if(wheel.done)return;
-      wheel.sum+=event.deltaX*unit;
-      if(Math.abs(wheel.sum)>wheelDistance){wheel.done=true;onSwipe?.(wheel.sum>0?1:-1);}
+      const direction=wheel(event.deltaX*unit);
+      if(direction)onSwipe?.(direction);
     }
   },{passive:false});
   // Safari on a Mac reports trackpad pinches as gesture events instead of wheel events.
