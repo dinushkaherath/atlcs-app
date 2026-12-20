@@ -96,7 +96,7 @@ export async function staffLibrary(request,env,identity,id,ctx){
   if(id&&url.searchParams.has('presence'))return editorPresence(request,env,identity,id,ctx,tokens);
   if(!id&&request.method==='GET'&&url.searchParams.has('editing'))
     return staff?libraryRoom(env).fetch(new Request('https://library.internal/editing')):json({editing:[]});
-  if(!id&&request.method==='GET'&&url.searchParams.has('google'))return googleImport(request,identity);
+  if(!id&&request.method==='GET'&&url.searchParams.has('google'))return googleImport(request,identity,fetch,env);
   if(!id&&url.searchParams.has('drive'))return driveSettings(request,env,identity);
   if(id==='drive-callback'&&request.method==='GET')return driveSettings(request,env,identity,{callback:true});
   let response=await operate(request,env,identity,id,ctx,tokens);

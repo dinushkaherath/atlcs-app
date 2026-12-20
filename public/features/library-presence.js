@@ -111,7 +111,8 @@ export function editorPresence(dialog,path,kind,user,signal,state,goToSlide){
       for(const latest of peers){
         const peer=placed(latest);
         if(!peer.field)continue;
-        if(kind==='presentation'&&peer.index!==state().index)continue;
+        // Slides and document tabs: only people on the same one.
+        if((kind==='presentation'||kind==='document')&&peer.index!==state().index)continue;
         const cell=peer.field==='cell',prefix=kind==='form'&&peer.field!=='description'?'[data-question="'+peer.index+'"] ':'';
         const target=rich?body.querySelector('[data-rich],[data-plan]'):body.querySelector(cell?cellSelector(peer.end):prefix+'[data-field="'+peer.field+'"]');
         if(!target)continue;
@@ -154,7 +155,7 @@ export function editorPresence(dialog,path,kind,user,signal,state,goToSlide){
   }
   function position(){
     const {index,revision,ahead}=state();
-    const data={session,revision:revision+ahead,index:kind==='presentation'?index:0,field:'',start:0,end:0,
+    const data={session,revision:revision+ahead,index:kind==='presentation'||kind==='document'?index:0,field:'',start:0,end:0,
       typing:Date.now()-typedAt<1500,idle:Date.now()-activeAt>=45000};
     if(state().book&&state().range)return {...data,...state().range};
     if(state().rich)return {...data,field:'text',...state().rich.selection()};

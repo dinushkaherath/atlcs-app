@@ -37,18 +37,22 @@ export function wordFootnotes(root){
   }
   return new Map();
 }
+// `root` is the editor's document, or {tabs:[{title,root}]} for a document with tabs: each tab then starts
+// on a new page under its name in the "ACS Tab" style, which Word import reads back as a tab.
 export async function wordFile(root,setup={}){
   const {AlignmentType,BorderStyle,Document,ExternalHyperlink,Footer,FootnoteReferenceRun,Header,ImageRun,LevelFormat,Packer,PageNumber,Paragraph,ShadingType,Table,TableCell,TableRow,TextRun,WidthType}=await import('../vendor/office/doc.js');
   const inch=1440,lists=[],plain=value=>value?.slice(1);
   // The Notes list that Insert footnote writes becomes real Word footnotes, referenced by its superscript numbers.
-  const notes=wordFootnotes(root);
+  // Footnote numbers restart in each tab, so each tab's notes follow the ones before them.
+  let notes=new Map(),offset=0;
+  const allNotes=new Map();
   const address=href=>href.startsWith('acs:')?location.origin+href.slice(4):href;
   function runs(nodes=[],extra={}){
     return nodes.flatMap(node=>{
       if(node.type==='hardBreak')return [new TextRun({break:1})];
       if(node.type!=='text')return [];
       const marks=Object.fromEntries((node.marks??[]).map(mark=>[mark.type,mark.attrs??{}])),look=marks.look??{},{link}=marks;
-      if(marks.superscript&&notes.has(Number(node.text)))return [new FootnoteReferenceRun(Number(node.text))];
+      if(marks.superscript&&notes.has(Number(node.text)))return [new FootnoteReferenceRun(offset+Number(node.text))];
       const run=new TextRun({text:node.text,bold:Boolean(marks.bold)||undefined,italics:Boolean(marks.italic)||undefined,strike:Boolean(marks.strike)||undefined,superScript:Boolean(marks.superscript)||undefined,subScript:Boolean(marks.subscript)||undefined,
         underline:marks.underline||link?{}:undefined,font:marks.code?'Courier New':look.font??'Arial',size:look.size?look.size*2:undefined,
         color:plain(look.color)??(link?'1D5FB4':undefined),shading:look.highlight?{type:ShadingType.CLEAR,fill:plain(look.highlight)}:undefined,...extra});
@@ -127,10 +131,18 @@ export async function wordFile(root,setup={}){
     }
     return out;
   }
-  const children=await blocks(root.content),heading=size=>({run:{size,bold:true,color:'222222'},paragraph:{spacing:{before:180,after:120}}});
-  const footnotes=Object.fromEntries([...notes].map(([n,text])=>[n,{children:[new Paragraph({children:[new TextRun({text,size:20})]})]}]));
+  const children=[],heading=size=>({run:{size,bold:true,color:'222222'},paragraph:{spacing:{before:180,after:120}}});
+  for(const [i,part] of (root.tabs??[{title:null,root}]).entries()){
+    notes=wordFootnotes(part.root);
+    for(const [n,text] of notes)allNotes.set(offset+n,text);
+    if(part.title!=null)children.push(new Paragraph({style:'ACSTab',pageBreakBefore:i>0,children:[new TextRun(part.title)]}));
+    children.push(...await blocks(part.root.content));
+    offset=Math.max(offset,...allNotes.keys());
+  }
+  const footnotes=Object.fromEntries([...allNotes].map(([n,text])=>[n,{children:[new Paragraph({children:[new TextRun({text,size:20})]})]}]));
   return Packer.toBlob(new Document({numbering:{config:lists},footnotes,
-    styles:{default:{document:{run:{font:'Arial',size:24}},heading1:heading(46),heading2:heading(34),heading3:heading(27)}},
+    styles:{default:{document:{run:{font:'Arial',size:24}},heading1:heading(46),heading2:heading(34),heading3:heading(27)},
+      paragraphStyles:[{id:'ACSTab',name:'ACS Tab',basedOn:'Normal',next:'Normal',quickFormat:true,run:{size:52,bold:true,color:'1D5FB4'},paragraph:{spacing:{after:240}}}]},
     sections:[{properties:{page:{size:{width:8.5*inch,height:11*inch},margin:{top:inch,right:inch,bottom:inch,left:inch}}},
       // The document's own header and footer, with page numbers unless turned off.
       headers:setup.header?{default:new Header({children:[new Paragraph({alignment:AlignmentType.CENTER,children:[new TextRun({text:setup.header,size:20,color:'555555'})]})]})}:undefined,

@@ -1,6 +1,7 @@
 import {readContent} from './library-editors.js';
 import {json} from './http.js';
 import {readWord,readWorkbook,readPresentation,blocksToMarkdown} from '../public/office-import.js';
+import {tabsAsWords} from '../public/document-tabs.js';
 
 // The words in each Library file, lowercased and without accents, for searching contents.
 // Saving indexes a file soon after; a scheduled pass catches anything left over.
@@ -21,7 +22,7 @@ function strings(value,out=[],depth=0){
 export async function fileText(env,row){
   if(row.kind){
     const content=await readContent(env,row);
-    if(typeof content?.text==='string')return plainMarkdown(content.text);
+    if(typeof content?.text==='string')return plainMarkdown(tabsAsWords(content.text));
     return strings(content).join(' ');
   }
   if(row.bytes>maxUpload||!row.object_key)return '';

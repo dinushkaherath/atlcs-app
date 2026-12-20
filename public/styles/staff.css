@@ -821,6 +821,17 @@ details.staff-coord-group>summary h3{display:inline}
 .editor-marks [data-idle=true]{opacity:.5}
 .editor-marks .peer-name{width:max-content!important;max-width:108px;padding:0 4px;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:white;font:600 11px/17px system-ui}
 .native-editor .rich-page{padding:0;overflow:visible}
+.doc-tabs{position:sticky;top:-.75rem;z-index:3;display:flex;align-items:center;gap:.25rem;margin:-.75rem -.75rem 0;padding:.4rem .75rem;background:var(--surface-muted);border-bottom:1px solid var(--line)}
+.doc-tabs[hidden]{display:none}
+.doc-tabs [role=tablist]{display:flex;gap:.2rem;min-width:0;flex:0 1 auto;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.doc-tabs [role=tablist]::-webkit-scrollbar{display:none}
+.doc-tabs [role=tab]{flex:none;max-width:14rem;min-height:2.25rem;padding:.3rem .8rem;border:1px solid transparent;border-radius:999px;background:none;color:var(--muted);font:inherit;font-size:.88rem;font-weight:600;cursor:pointer}
+.doc-tabs [role=tab] span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-tabs [role=tab]:hover{background:var(--surface)}
+.doc-tabs [role=tab][aria-selected=true]{background:var(--surface);border-color:var(--line);color:var(--text)}
+.doc-tabs [role=tab]:focus-visible{outline:2px solid var(--focus,var(--staff-nav));outline-offset:1px}
+.doc-tabs .icon-button{flex:none}
+@media (max-width:600px){.doc-tabs{top:-.45rem;margin:-.45rem -.45rem 0;padding:.35rem .45rem}}
 .rich-page .tiptap{outline:none;min-height:55vh;padding:clamp(1rem,4vw,3rem);white-space:pre-wrap;word-break:break-word;caret-color:currentColor}
 .rich-page .tiptap :is(p,h1,h2,h3,ul,ol,blockquote){margin:0 0 .65em}
 .rich-page .tiptap blockquote{border-left:3px solid var(--staff-nav);padding-left:1em}

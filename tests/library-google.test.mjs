@@ -84,3 +84,15 @@ test('photos and videos over 25 MB come back as a link to Google Drive instead o
   assert.equal(response.headers.get('x-google-link'),null);
   response.body.cancel();
 });
+
+test('a Google Doc tab exports on its own, and tabs are listed only through a connected Drive', async()=>{
+  const link=encodeURIComponent('https://docs.google.com/document/d/'+doc+'/edit');
+  let asked;
+  const fetcher=async url=>{asked=url;return new Response('PK',{headers:{'content-type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','content-disposition':'attachment; filename="Plan.docx"'}});};
+  await ask('google='+link+'&download=1&tab=t.abc123',fetcher);
+  assert.match(asked,/\/export\?format=docx.*&tab=t\.abc123$/);
+  await assert.rejects(ask('google='+link+'&download=1&tab=bad%20id',fetcher),/tab could not be found/);
+  // Without a connected Google account the list is empty, so the import keeps the document whole.
+  const listed=await (await ask('google='+link+'&tabs=1',()=>assert.fail('no request'))).json();
+  assert.deepEqual(listed,{tabs:[]});
+});

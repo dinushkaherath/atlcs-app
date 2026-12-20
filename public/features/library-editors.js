@@ -13,6 +13,7 @@ import {openPrintTab} from './library-print-tab.js';
 import {download,formDialog} from './staff-ui.js';
 import {csvRows} from '../csv.js';
 import {rememberEdit} from './team-history.js';
+import {cleanTitle,maxTabs,newTabId,setTabText,splitTabs,tabName,tabText,writeTabs} from '../document-tabs.js';
 
 const glyphs={
   bold:'M7 4h6a4 4 0 0 1 0 8H7zm0 8h7a4 4 0 0 1 0 8H7z',
@@ -268,6 +269,18 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
   let mode=editable?'edit':kind==='form'?'fill':kind==='presentation'?'present':'view';
   const key='acs:library-draft:'+user+'/'+row.id;
   let rich,book,canvas,formio,plan,range,look={},generation=0;
+  // A document shows one tab at a time; the editor holds only that tab's text (see public/document-tabs.js).
+  const tabbed=kind==='document',tabKey='acs:library-tab:'+row.id;
+  let tab=(()=>{try{return sessionStorage.getItem(tabKey)??'';}catch{return '';}})(),richTab=tab;
+  const tabs=()=>splitTabs(content.text);
+  const tabIndex=()=>Math.max(0,tabs().findIndex(each=>each.id===tab));
+  const shown=text=>tabbed?tabText(text,tab):text;
+  function settleTab(){
+    if(!tabbed)return;
+    const list=tabs();
+    if(!list.some(each=>each.id===tab))tab=list[0].id;
+    try{sessionStorage.setItem(tabKey,tab);}catch{}
+  }
   function teardown(){
     generation++;
     clearTimeout(paintTimer);
@@ -298,7 +311,8 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
   };
   function flush(){
     const value=rich?.flush();
-    if(value!==undefined)content.text=value;
+    // Typing belongs to the tab the editor was opened on; a tab someone else removed takes nothing.
+    if(value!==undefined&&(!tabbed||tabs().some(each=>each.id===richTab)))content.text=tabbed?setTabText(content.text,richTab,value):value;
     const sheet=book?.flush();
     // A removed or renamed first sheet must not leave its old fields behind.
     if(sheet){delete content.sheets;delete content.sheet;Object.assign(content,sheet);}
@@ -358,7 +372,8 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
       if(fontPicker)for(const [name,family] of Object.entries(engine.fonts)){
         const option=new Option(name,name);option.style.fontFamily=family;fontPicker.append(option);
       }
-      rich=engine.mount(page,content.text,editable&&mode==='edit',changed,(active,now)=>{
+      richTab=tab;
+      rich=engine.mount(page,shown(content.text),editable&&mode==='edit',changed,(active,now)=>{
         if(!current())return;
         look=now;
         for(const [selector,value] of [['[data-style]',now.level],['[data-look=font]',now.font??''],['[data-look=size]',now.size??'']]){
@@ -600,7 +615,7 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
           remote=transform(remote,local,'left');
           next={...(incoming.page?{page:incoming.page}:{}),text:apply(content.text,remote)};
         }
-        if(rich&&content.text!==next.text)rich.update(next.text);
+        if(rich&&shown(content.text)!==shown(next.text))rich.update(shown(next.text));
         if(rich&&JSON.stringify(content.page??null)!==JSON.stringify(next.page??null))rich.setPage?.(next.page);
       }else if(pending){
         next=kind==='schedule'?mergeSchedule(base,content,incoming):mergeFields(base,content,incoming);
@@ -613,6 +628,12 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
       pending=JSON.stringify(next)!==saved;
       if(pending){persist();schedule();}else clearDraft();
       plan?.update(content);
+      if(tabbed){
+        // Someone else may have added, renamed or removed tabs, including this one.
+        const before=tab;settleTab();
+        if(before!==tab&&mode==='edit'){render();presence?.();status.textContent=pending?'Merging changes…':'This tab was removed';return;}
+        drawTabs();
+      }
       if(!updatedBook&&!plan&&(!prose||mode!=='edit')){
         if(kind==='presentation')index=Math.min(index,content.slides.length-1);
         const top=body.scrollTop,left=body.scrollLeft,focused=document.activeElement;
@@ -661,7 +682,8 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
       if(editable&&mode==='edit'){
         tools=documentTools();
       }else tools=(editable?tool('edit','Edit document','','Edit'):'')+pagesTool();
-      html='<div class="native-page rich-page" data-rich>Opening document…</div>';
+      settleTab();
+      html='<div class="doc-tabs" data-doc-tabs hidden></div><div class="native-page rich-page" data-rich>Opening document…</div>';
     }else if(kind==='text'){
       const preview=editable&&mode==='view';
       tools=!editable?'':preview?tool('edit','Edit text','','Edit'):textTools(file.name);
@@ -742,8 +764,106 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
     bar.innerHTML=tools;body.innerHTML=html;
     dialog.dataset.editor=kind;
     body.classList.toggle('book-open',!!find('[data-book],.plain-page,[data-plan]'));
-    body.scrollTop=0;mountStudio();presence?.();
+    body.scrollTop=0;mountStudio();drawTabs();presence?.();
   }
+  // The tab strip: every tab, the one open marked, and for editors a menu and an Add tab button.
+  function drawTabs(){
+    const strip=find('[data-doc-tabs]');
+    if(!strip)return;
+    const list=tabs(),current=tabIndex(),editing=editable&&mode==='edit'&&!row.version;
+    strip.hidden=list.length<2&&!editing;
+    if(strip.hidden)return;
+    const focused=strip.contains(document.activeElement)?document.activeElement.dataset.tab:null;
+    strip.innerHTML='<div role="tablist" aria-label="Tabs in this document">'+list.map((each,i)=>
+      `<button type="button" role="tab" data-tab="${esc(each.id)}" aria-selected="${i===current}" tabindex="${i===current?0:-1}" title="${esc(tabName(each,i))}"><span>${esc(tabName(each,i))}</span></button>`).join('')+'</div>'+
+      (editing?iconButton('ellipsis','Tab options',{attributes:'data-tab-menu aria-haspopup="menu" aria-expanded="false"'})+
+        (list.length<maxTabs?iconButton('plus','Add tab',{attributes:'data-tab-add'}):''):'');
+    strip.querySelector('[aria-selected=true]')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    if(focused!=null)strip.querySelector('[data-tab="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
+  }
+  // What a Word copy holds: the editor's document, or every tab when there are several.
+  function wordTabs(){
+    if(!tabbed||!rich)return rich?.json();
+    flush();
+    const list=tabs();
+    if(list.length<2&&!list[0].id)return rich.json();
+    return {tabs:list.map((each,i)=>({title:tabName(each,i),root:each.id===tab?rich.json():rich.parse(each.text)}))};
+  }
+  function openTab(id){
+    if(id===tab)return;
+    flush();tab=id;settleTab();
+    render();
+    find('[data-doc-tabs] [aria-selected=true]')?.focus({preventScroll:true});
+  }
+  // Tab changes are ordinary text changes, so they save, merge, undo and show in history like typing.
+  function changeTabs(update,{open}={}){
+    flush();
+    const list=tabs();
+    // The first tab needs its own marker before it moves or another takes its place.
+    if(!list[0].id){
+      const id=newTabId();
+      if(tab==='')tab=id;
+      list[0]={...list[0],id,title:'Tab 1'};
+    }
+    const next=update(list);
+    if(!next)return;
+    content.text=writeTabs(next);
+    if(open!==undefined)tab=open;
+    settleTab();changed();
+    render();
+  }
+  function tabMenu(button){
+    const list=tabs(),i=tabIndex(),current=list[i],label=tabName(current,i);
+    openMenu(button,'Tab options',[
+      {label:'Rename tab',icon:icon('edit'),run:()=>formDialog(host,'Rename tab',`<label class="field">Tab name<input name="title" maxlength="100" required value="${esc(label)}" autocomplete="off"></label>`,form=>{
+        const title=cleanTitle(form.title??form.get?.('title'));
+        if(!title)return;
+        const id=current.id||newTabId(),wasFirst=!current.id;
+        flush();
+        const all=tabs();all[i]={...all[i],id,title};
+        if(wasFirst&&tab==='')tab=id;
+        content.text=writeTabs(all);settleTab();changed();render();
+      },{label:'Rename'})},
+      {label:'Duplicate tab',icon:icon('copy'),run:()=>changeTabs(all=>{
+        if(all.length>=maxTabs)return null;
+        const copy={id:newTabId(),title:cleanTitle(tabName(all[i],i)+' (copy)'),text:all[i].text};
+        tab=copy.id;all.splice(i+1,0,copy);return all;
+      },{})},
+      ...(i>0?[{label:'Move left',icon:icon('back'),run:()=>changeTabs(all=>{[all[i-1],all[i]]=[all[i],all[i-1]];return all;})}]:[]),
+      ...(i<list.length-1?[{label:'Move right',icon:icon('next'),run:()=>changeTabs(all=>{[all[i],all[i+1]]=[all[i+1],all[i]];return all;})}]:[]),
+      ...(list.length>1?['-',{label:'Delete tab',icon:icon('trash'),danger:true,run:async()=>{
+        if(!await confirmAction('Delete the tab “'+label+'” and everything in it? Version history keeps a copy.',{label:'Delete tab',danger:true}))return;
+        changeTabs(all=>{
+          const gone=all.findIndex(each=>each.id===tab);
+          all.splice(gone,1);tab=all[Math.max(0,gone-1)].id;return all;
+        });
+      }}]:[]),
+    ],dialog);
+  }
+  body.addEventListener('click',event=>{
+    const strip=event.target.closest('[data-doc-tabs]');
+    if(!strip)return;
+    const pick=event.target.closest('[data-tab]');
+    if(pick)return openTab(pick.dataset.tab);
+    if(event.target.closest('[data-tab-add]'))return changeTabs(all=>{
+      if(all.length>=maxTabs)return null;
+      const id=newTabId(),at=all.findIndex(each=>each.id===tab)+1;
+      let n=all.length+1;
+      while(all.some((each,i)=>tabName(each,i)==='Tab '+n))n++;
+      all.splice(at,0,{id,title:'Tab '+n,text:''});tab=id;return all;
+    });
+    const menu=event.target.closest('[data-tab-menu]');
+    if(menu)tabMenu(menu);
+  });
+  body.addEventListener('keydown',event=>{
+    const current=event.target.closest?.('[data-doc-tabs] [role=tab]');
+    if(!current)return;
+    const all=[...find('[data-doc-tabs]').querySelectorAll('[role=tab]')],at=all.indexOf(current);
+    const next={ArrowRight:at+1,ArrowLeft:at-1,Home:0,End:all.length-1}[event.key];
+    if(next===undefined)return;
+    event.preventDefault();
+    all.at(next%all.length)?.focus();
+  });
   dialog.addEventListener('input',event=>{
     const field=event.target,{field:key}=field.dataset;
     if(field.matches('[data-title],[data-style],[data-look]'))return;
@@ -940,7 +1060,7 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
         else if(command==='print'){if(kind==='document')printPage();window.print();}
         else{
           const {officeCopy}=await import('./library-export.js');
-          await officeCopy(plan?'spreadsheet':kind,file.name,structuredClone(content),plan?scheduleRows(content):book?(book.allValues?.()??book.values(content.rows.length,content.rows[0].length)):rich?.json());
+          await officeCopy(plan?'spreadsheet':kind,file.name,structuredClone(content),plan?scheduleRows(content):book?(book.allValues?.()??book.values(content.rows.length,content.rows[0].length)):wordTabs());
         }
       }catch(error){status.textContent=error.message;}
       finally{control.disabled=false;}
@@ -1044,7 +1164,7 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
         const pattern=new RegExp(words.join('\\s+'));
         if(!pattern.test(content.text))return false;
         content.text=content.text.replace(pattern,()=>replacement);
-        rich.update(content.text);changed();
+        rich.update(shown(content.text));changed();
         return true;
       },
       go(anchor){if(kind==='presentation'&&Number.isInteger(anchor?.slide)&&anchor.slide<content.slides.length){index=anchor.slide;render();}}}});
@@ -1058,7 +1178,7 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
   if(editable)presence=editorPresence(dialog,path,kind,user,signal,
     ()=>({edit:mode==='edit'&&!blocked,revision:file.revision,
       // Unsaved text belongs to the next revision, or the one after if it was typed during a save.
-      ahead:prose&&pending?saving&&late?2:1:0,index,rich:rich??plan?.presence,book,range}),
+      ahead:prose&&pending?saving&&late?2:1:0,index:tabbed?tabIndex():index,rich:rich??plan?.presence,book,range}),
     slide=>{if(slide<content.slides.length&&index!==slide){index=slide;render();}});
   if(editable)status.textContent='Saved automatically';
   if(editable){

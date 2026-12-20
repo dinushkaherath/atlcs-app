@@ -47,7 +47,7 @@ for (const name of await readdir('worker')) {
 }
 // The server shares these parsers with the browser.
 await mkdir('dist/public',{recursive:true});
-for (const name of ['usage-pages.js','csv.js','youtube.js','bible-references.js','scripture-schedule.js','chat-mentions.js','songbase-data.js','song-media.js','event-calendar.js','event-rsvp-fields.js','quiet-hours.js','staff-calc.js','finance-budget-calc.js','coord-calc.js','schedule-calc.js','headcount-calc.js','announcement-links.js','team-routes.js','notification-categories.js','get-rooted-schedule.js','ebooks.js','office-import.js','unzip.js']) await copyFile('public/'+name,'dist/public/'+name);
+for (const name of ['usage-pages.js','csv.js','youtube.js','bible-references.js','scripture-schedule.js','chat-mentions.js','songbase-data.js','song-media.js','event-calendar.js','event-rsvp-fields.js','quiet-hours.js','staff-calc.js','finance-budget-calc.js','coord-calc.js','schedule-calc.js','headcount-calc.js','announcement-links.js','team-routes.js','notification-categories.js','get-rooted-schedule.js','ebooks.js','office-import.js','unzip.js','document-tabs.js']) await copyFile('public/'+name,'dist/public/'+name);
 await mkdir('dist/public/assets/rcv',{recursive:true});
 for (const name of ['books.json','word-counts.js']) await copyFile('public/assets/rcv/'+name,'dist/public/assets/rcv/'+name);
 await mkdir('dist/public/vendor',{recursive:true});

@@ -136,7 +136,7 @@ export async function editorPresence(request,env,identity,id,ctx,tokens=[]){
   if(!peer.leave){
     // A spreadsheet cell is row × 52 + column on one of up to 20 sheets; documents hold a million characters.
     const max=file.kind==='spreadsheet'?51999:1000000;
-    if((field!==''&&!fields[file.kind].includes(field))||!within(index,file.kind==='presentation'?99:file.kind==='form'?59:file.kind==='schedule'?9999:file.kind==='spreadsheet'?19:0)||
+    if((field!==''&&!fields[file.kind].includes(field))||!within(index,file.kind==='presentation'?99:file.kind==='form'?59:file.kind==='schedule'?9999:file.kind==='spreadsheet'?19:file.kind==='document'?49:0)||
        !within(start,max)||!within(end,max)||!within(revision,Number.MAX_SAFE_INTEGER))
       throw new RequestError('Invalid editor selection.');
     Object.assign(peer,{name:file.name?.trim().slice(0,80)||'Member '+identity.userId.slice(0,8),

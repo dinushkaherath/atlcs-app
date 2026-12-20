@@ -3,6 +3,7 @@ import {jsonRequest} from './forms.js';
 import {officeKind,baseName,readWord,readWorkbook,readPresentation,readCsv,blocksToMarkdown,fitRows,fitSlides,fitWorkbook,limits} from '../office-import.js';
 import {openZip} from '../unzip.js';
 import {uploadFile} from './library-upload.js';
+import {writeTabs} from '../document-tabs.js';
 
 const path='staff/library';
 const skip=name=>/(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\._/.test(name);
@@ -15,12 +16,24 @@ const freeName=(name,taken)=>{
 };
 
 // Converts one Office or CSV file into what a new Library file holds. Pictures are uploaded beside it first.
+// A Google Doc with tabs carries a loader for each tab's own Word copy (see `tabbed`); they become Library tabs.
 export async function convertFile(name,bytes,{parent,signal,upload}){
   const kind=officeKind(name),notes=[];
   if(kind==='document'){
     const {blocks,pictures,page}=await readWord(bytes);
-    const ids=await uploadPictures(pictures,baseName(name),{parent,signal,upload,notes});
-    let text=blocksToMarkdown(blocks,ids);
+    let text=null;
+    const parts=await tabbed.get(bytes)?.().catch(error=>{if(signal?.aborted)throw error;notes.push('its tabs could not be read separately, so they are in one tab');return null;});
+    if(parts){
+      const tabs=[];
+      for(const part of parts){
+        const word=await readWord(part.bytes);
+        const ids=await uploadPictures(word.pictures,baseName(name),{parent,signal,upload,notes});
+        tabs.push({id:Math.random().toString(36).slice(2,8)||'t',title:part.title||'Tab '+(tabs.length+1),text:blocksToMarkdown(word.blocks,ids)});
+      }
+      // Google answers every tab with the whole document when it does not export tabs one at a time.
+      if(new Set(tabs.map(tab=>tab.text)).size>1)text=writeTabs(tabs);
+    }
+    if(text===null)text=blocksToMarkdown(blocks,await uploadPictures(pictures,baseName(name),{parent,signal,upload,notes}));
     if(text.length>limits.text){text=text.slice(0,limits.text);notes.push('the document was shortened to '+limits.text.toLocaleString()+' characters');}
     return [{kind,name:baseName(name),content:{text,...(page?{page}:{})},notes}];
   }
@@ -180,7 +193,7 @@ export async function importFiles(files,{parent,convert=true,signal,progress=()=
       const parts=(file.relativePath||file.webkitRelativePath||file.name).split('/').filter(Boolean),name=parts.at(-1),label=parts.join('/');
       tasks.push({name,dirs:parts.slice(0,-1),label,google:Boolean(file.google),run:folder=>file.google
         ?fromGoogle(file,name,folder,label)
-        :one(name,async()=>new Uint8Array(await file.arrayBuffer()),folder,label)});
+        :one(name,async()=>{const bytes=new Uint8Array(await file.arrayBuffer());if(tabbed.has(file))tabbed.set(bytes,tabbed.get(file));return bytes;},folder,label)});
     }
   }
   let next=0,done=0;
@@ -216,9 +229,25 @@ async function retry(work,signal){
 // Google Drive links shared as "Anyone with the link". The Worker fetches from Google, since browsers cannot.
 const googleExt={document:'.docx',spreadsheet:'.xlsx',presentation:'.pptx',drawing:'.png'};
 const googleUrl=(link,download)=>'/api/'+path+'?google='+encodeURIComponent(link)+(download?'&download=1':'');
-const googleBytes=(link,signal)=>retry(()=>googleBytesOnce(link,signal),signal);
-async function googleBytesOnce(link,signal){
-  const response=await fetch(googleUrl(link,true),{cache:'no-store',signal});
+// Google Docs with tabs: the Worker lists them and exports each one; the loader runs only when converting.
+const tabbed=new WeakMap();
+const googleBytes=async(link,signal)=>{
+  const got=await retry(()=>googleBytesOnce(link,signal),signal);
+  if(got.bytes&&/docs\.google\.com\/document\//.test(link))tabbed.set(got.bytes,()=>googleTabs(link,signal));
+  return got;
+};
+async function googleTabs(link,signal){
+  const {tabs}=await api(path+'?google='+encodeURIComponent(link)+'&tabs=1',{signal});
+  if(!tabs?.length||tabs.length<2)return null;
+  const parts=[];
+  for(const tab of tabs){
+    const got=await retry(()=>googleBytesOnce(link,signal,tab.id),signal);
+    parts.push({title:tab.title,bytes:got.bytes});
+  }
+  return parts;
+}
+async function googleBytesOnce(link,signal,tab){
+  const response=await fetch(googleUrl(link,true)+(tab?'&tab='+encodeURIComponent(tab):''),{cache:'no-store',signal});
   if(!response.ok){
     const body=await response.json().catch(()=>null);
     throw Object.assign(new Error(body?.error||'Google Drive could not provide it.'),{status:response.status});
@@ -242,7 +271,9 @@ export async function googleFiles(found,{recursive,signal,progress=()=>{}}){
   if(found.type!=='folder'){
     progress('Downloading from Google Drive…');
     const got=await googleBytes(found.link,signal);
-    return {files:[got.url?{name:got.name,relativePath:got.name,size:0,google:async()=>got}:new File([got.bytes],got.name)],skipped:[]};
+    const file=got.url?{name:got.name,relativePath:got.name,size:0,google:async()=>got}:new File([got.bytes],got.name);
+    if(tabbed.has(got.bytes))tabbed.set(file,tabbed.get(got.bytes));
+    return {files:[file],skipped:[]};
   }
   const files=[],skipped=[],seen=new Set();
   async function walk(folder,trail){

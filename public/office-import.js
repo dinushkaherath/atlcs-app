@@ -1,3 +1,4 @@
+import {newTabId,tabLine} from './document-tabs.js';
 // Reads Word, Excel and PowerPoint files (Office Open XML) and CSV into Library files, and into previews.
 // No dependencies, so the same code runs in the browser and in the tests.
 import {unzipAll} from './unzip.js';
@@ -82,14 +83,15 @@ function inlineMarkdown(runs){
 }
 const blockStart=text=>text.replace(/^(#{1,6}(?=\s)|[-+](?=\s)|\d+(?=[.)]\s))/,'\\$1');
 const cellText=runs=>inlineMarkdown(runs).replace(/<br>/g,' <br> ').trim()||' ';
-// Blocks: {type:'p'|'h', level, align, runs} · {type:'li', ordered, depth, runs} · {type:'table', rows:[[runs]]} · {type:'img', picture}
+// Blocks: {type:'tab', title} · {type:'p'|'h', level, align, runs} · {type:'li', ordered, depth, runs} · {type:'table', rows:[[runs]]} · {type:'img', picture}
 export function blocksToMarkdown(blocks,pictures=new Map()){
   const out=[];let list=false;
   for(const block of blocks){
     const inList=block.type==='li';
     if(out.length&&!(inList&&list))out.push('');
     list=inList;
-    if(block.type==='img'){
+    if(block.type==='tab')out.push(tabLine(newTabId(),block.title||'Tab'));
+    else if(block.type==='img'){
       const id=pictures.get(block.picture);
       out.push(id?'!['+escapeText(block.alt||'')+'](acs:'+id+')':'*'+escapeText('[Picture not imported]')+'*');
     }else if(block.type==='table'){
@@ -147,7 +149,8 @@ export async function readWord(bytes){
     if(style.name!=='w:style')continue;
     const name=child(style,'w:name')?.attrs['w:val']??'',outline=child(child(style,'w:pPr'),'w:outlineLvl')?.attrs['w:val'];
     const heading=/^title$/i.test(name)?1:/^subtitle$/i.test(name)?2:/^heading\s*(\d)$/i.exec(name)?.[1]??(outline!=null&&Number(outline)<6?Number(outline)+1:null);
-    styles.set(style.attrs['w:styleId'],{heading:heading?Math.min(6,Number(heading)):null,list:/list (bullet|number)/i.exec(name)?.[1]?.toLowerCase()});
+    // "ACS Tab" paragraphs start a document tab: the Library writes one before each tab's text in Word copies.
+    styles.set(style.attrs['w:styleId'],{tab:/^acs tab$/i.test(name),heading:heading?Math.min(6,Number(heading)):null,list:/list (bullet|number)/i.exec(name)?.[1]?.toLowerCase()});
   }
   // Numbering decides whether a list is bulleted or numbered at each level.
   const abstract=new Map(),numbers=new Map();
@@ -205,6 +208,7 @@ export async function readWord(bytes){
     const runs=runsOf(node);
     const text=runs.filter(run=>!run.picture);
     const numbering=child(props,'w:numPr');
+    if(style?.tab){into.push({type:'tab',title:text.map(run=>run.text).join('').trim()});return;}
     if(numbering||style?.list){
       const depth=Number(child(numbering,'w:ilvl')?.attrs['w:val']??0);
       const format=abstract.get(numbers.get(child(numbering,'w:numId')?.attrs['w:val']))?.get(String(depth));

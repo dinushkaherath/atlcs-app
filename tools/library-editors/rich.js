@@ -395,6 +395,8 @@ export function mount(element,text,editable,changed,active,{paged=false,moved,co
     destroy(){cancelAnimationFrame(frame);pages.destroy();editor.destroy();},
     paged:value=>pages.set(value),
     json:()=>editor.getJSON(),
+    // Another tab's Markdown as editor JSON, for Word copies of every tab.
+    parse:value=>editor.markdown.parse(value),
     flush(){if(!dirty)return;dirty=false;return editor.getMarkdown();},
     selection(){return {start:selection().from,end:selection().to,backward:selection().head<selection().anchor};},
     version:log.version,mark:log.mark,

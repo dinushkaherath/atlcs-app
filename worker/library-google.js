@@ -1,5 +1,6 @@
 import {RequestError} from './common.js';
 import {json} from './http.js';
+import {driveConnected,driveFetch} from './library-drive.js';
 
 // Imports from Google Drive links that are shared as "Anyone with the link". Private items would need
 // each person to connect their Google account, so they are refused with a note on how to share them.
@@ -83,13 +84,13 @@ function fileName(header){
 }
 const clean=name=>name.normalize('NFC').replace(/[\x00-\x1f\x7f/\\]/g,' ').replace(/\s+/g,' ').trim().slice(0,170);
 
-async function download(link,fetcher){
+async function download(link,fetcher,tab=null){
   const keyed=link.key?'&resourcekey='+encodeURIComponent(link.key):'';
   if(link.type==='form')throw new RequestError('Google Forms cannot be copied out of Google. Make a new form in the Library instead.');
   if(link.type==='folder')throw new RequestError('Choose a file, not a folder.');
   const format=exports[link.type];
   const href=format
-    ?'https://docs.google.com/'+format.path+'/d/'+link.id+'/'+format.query+keyed
+    ?'https://docs.google.com/'+format.path+'/d/'+link.id+'/'+format.query+keyed+(tab&&link.type==='document'?'&tab='+encodeURIComponent(tab):'')
     :'https://drive.usercontent.google.com/download?id='+link.id+'&export=download&confirm=t'+keyed;
   const response=await fetchGoogle(href,fetcher,'*/*');
   const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
@@ -117,11 +118,37 @@ async function download(link,fetcher){
 // GET ?google=<link> describes the item (a folder lists its items one level down).
 // GET ?google=<link>&download=1 returns the file's bytes, with Google files exported to Office formats.
 // For a photo or video over 25 MB it returns {link,name,size} with X-Google-Link: 1 instead.
-export async function googleImport(request,identity,fetcher=fetch){
+// GET ?google=<link>&tabs=1 lists a Google Doc's tabs [{id,title}] through the Docs API, as the connected
+// Google account (Library storage panel); an empty list means one tab, or that they could not be read.
+// GET ?google=<link>&download=1&tab=<id> exports that one tab.
+export async function documentTabs(link,env,fetcher=fetch){
+  if(link.type!=='document'||!env||!await driveConnected(env))return json({tabs:[]});
+  const props='tabProperties(tabId,title)',fields='tabs('+props+',childTabs('+props+',childTabs('+props+',childTabs('+props+'))))';
+  const base=env.ACS_DRIVE_TEST_GOOGLE||'https://docs.googleapis.com';
+  let response;
+  try{response=await driveFetch(env,fetcher,base+'/v1/documents/'+encodeURIComponent(link.id)+'?includeTabsContent=false&fields='+encodeURIComponent(fields));}
+  catch{return json({tabs:[]});}
+  if(!response.ok){response.body?.cancel();return json({tabs:[],unavailable:response.status});}
+  const data=await response.json().catch(()=>({}));
+  // Tabs inside tabs follow their parent, as they do in Google's own list.
+  const tabs=[];
+  const visit=list=>{for(const tab of Array.isArray(list)?list:[]){
+    const id=tab?.tabProperties?.tabId;
+    if(typeof id==='string'&&tabId.test(id)&&tabs.length<50)tabs.push({id,title:String(tab.tabProperties.title??'').slice(0,100)});
+    visit(tab?.childTabs);
+  }};
+  visit(data.tabs);
+  return json({tabs});
+}
+const tabId=/^[A-Za-z0-9._-]{1,60}$/;
+export async function googleImport(request,identity,fetcher=fetch,env=null){
   if(!identity.email)throw new RequestError('Sign in to import from Google Drive.',401);
   const url=new URL(request.url),link=googleLink(url.searchParams.get('google'));
   if(!link)throw new RequestError('Paste a link to a Google Drive file or folder, or to a Google Doc, Sheet or Slides presentation.');
-  if(url.searchParams.has('download'))return download(link,fetcher);
+  if(url.searchParams.has('tabs'))return documentTabs(link,env,fetcher);
+  const tab=url.searchParams.get('tab');
+  if(tab!==null&&!tabId.test(tab))throw new RequestError('That tab could not be found.');
+  if(url.searchParams.has('download'))return download(link,fetcher,tab);
   if(link.type==='folder'){
     const keyed=link.key?'&resourcekey='+encodeURIComponent(link.key):'';
     const response=await fetchGoogle('https://drive.google.com/embeddedfolderview?id='+link.id+keyed,fetcher,'text/html');
