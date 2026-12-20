@@ -113,7 +113,7 @@ async function albumDetail(request,env,identity,access){
   const offset=Number(params.get('offset')||0),type=params.get('type')||'all',sort=params.get('sort')||'added',person=params.get('person')||'';
   if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type)||!sortOrders[sort]||(person&&!/^[\w-]{1,80}$/.test(person)))throw new RequestError('Invalid page.');
   const manager=rank[role]>=rank.manager;
-  const [{results},count,owner,list,tagged]=await Promise.all([
+  const [{results},count,owner,list,tagged,requests]=await Promise.all([
     db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id
       WHERE i.album_id=? AND (?='all' OR (?='mine' AND i.uploader_id=?) OR i.mime LIKE ?||'/%')
         AND (?='' OR EXISTS(SELECT 1 FROM shared_album_tags t WHERE t.item_id=i.id AND t.user_id=?))
@@ -125,12 +125,13 @@ async function albumDetail(request,env,identity,access){
     // Everyone tagged in the album, for the People filter.
     offset?null:db.prepare(`SELECT t.user_id,coalesce(p.name,'') AS name,count(*) AS items FROM shared_album_tags t
       JOIN shared_album_items i ON i.id=t.item_id LEFT JOIN profiles p ON p.user_id=t.user_id
-      WHERE i.album_id=? GROUP BY t.user_id ORDER BY coalesce(p.name,'') COLLATE NOCASE LIMIT 300`).bind(album.id).all()
+      WHERE i.album_id=? GROUP BY t.user_id ORDER BY coalesce(p.name,'') COLLATE NOCASE LIMIT 300`).bind(album.id).all(),
+    offset||!manager?null:pendingRequests(db,album.id)
   ]);
   const items=results.slice(0,pageSize).map(row=>itemShape(row,identity,manager));
   return json({album:offset?undefined:{...meta(album,role,identity),ownerName:owner?.name||'',counts:count,people:list,
     tagged:tagged.results.map(row=>({userId:row.user_id,name:row.name||'ACS member',items:row.items,me:row.user_id===identity.userId})),
-    limits:{simple:maxSimple,large:maxLarge},
+    requests:requests??undefined,limits:{simple:maxSimple,large:maxLarge},
     // Managers see where the album's Drive archive stands; the owner and administrators can start or stop it.
     ...(rank[role]>=rank.manager?{archive:await archiveState(env,album)}:{})},items,next:results.length>pageSize?offset+pageSize:null});
 }
@@ -220,6 +221,66 @@ async function taggable(db,identity,album,query){
 }
 const actorName=async(db,user)=>(await db.prepare('SELECT name FROM profiles WHERE user_id=?').bind(user).first())?.name||'Someone';
 
+// Requests to see an album, from someone who opened its link without access. The album's existence is revealed only
+// to signed-in accounts that have its (unguessable) address; its title stays hidden until they are let in.
+async function pendingRequests(db,id){
+  const {results}=await db.prepare(`SELECT r.user_id,r.message,r.created_at,coalesce(p.name,'') AS name,a.email FROM shared_album_access_requests r
+    JOIN accounts a ON a.user_id=r.user_id LEFT JOIN profiles p ON p.user_id=r.user_id
+    WHERE r.album_id=? AND r.declined_at IS NULL ORDER BY r.created_at LIMIT 100`).bind(id).all();
+  return results.map(row=>({userId:row.user_id,name:row.name||'ACS member',email:row.email,message:row.message??'',createdAt:row.created_at}));
+}
+const retryAfterDecline=day;
+async function accessRoute(request,env,ctx,identity,id){
+  const db=env.DB,method=request.method;
+  if(!identity.email)throw new RequestError('Sign in to ask for access.',401);
+  if(!uuid.test(id??''))missing();
+  // Someone who can open the album already has nothing to ask for.
+  const open=await albumAccess(db,identity,id).catch(error=>{if(error.status===404)return null;throw error;});
+  if(open){
+    if(method==='GET')return json({status:'member'});
+    if(method==='PUT'&&rank[open.role]>=rank.manager)return declineRequest(request,db,identity,open);
+    throw new RequestError('You can already open this album.',409);
+  }
+  const album=await db.prepare('SELECT id,title,owner_id FROM shared_albums WHERE id=?').bind(id).first();
+  if(!album)missing();
+  const mine=await db.prepare('SELECT created_at,declined_at FROM shared_album_access_requests WHERE album_id=? AND user_id=?').bind(id,identity.userId).first();
+  const state=()=>mine?(mine.declined_at?'declined':'pending'):'none';
+  if(method==='GET')return json({status:state(),requestedAt:mine?.created_at??null,
+    retryAt:mine?.declined_at?mine.declined_at+retryAfterDecline:null});
+  if(method==='DELETE'){
+    await db.prepare('DELETE FROM shared_album_access_requests WHERE album_id=? AND user_id=? AND declined_at IS NULL').bind(id,identity.userId).run();
+    return json({status:mine?.declined_at?'declined':'none'});
+  }
+  if(method!=='POST')throw new RequestError('Invalid method.',405);
+  if(mine&&!mine.declined_at)return json({status:'pending',requestedAt:mine.created_at});
+  const now=Date.now();
+  if(mine?.declined_at&&now<mine.declined_at+retryAfterDecline)throw new RequestError('Your request was declined. You can ask again tomorrow.',409);
+  await communityLimit(request,db,identity.userId,'album-access',20,60);
+  const body=await payload(request,4000).catch(()=>({}));
+  const message=short(String(body?.message??''),300).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').trim()||null;
+  await db.prepare(`INSERT INTO shared_album_access_requests(album_id,user_id,message,created_at) VALUES(?,?,?,?)
+    ON CONFLICT(album_id,user_id) DO UPDATE SET message=excluded.message,created_at=excluded.created_at,declined_at=NULL,declined_by=NULL`)
+    .bind(id,identity.userId,message,now).run();
+  // The owner and managers hear about it, at most once a day per person asking.
+  const {results:managers}=await db.prepare("SELECT user_id FROM shared_album_members WHERE album_id=? AND role='manager'").bind(id).all();
+  const claim=await db.prepare('INSERT OR IGNORE INTO notification_claims VALUES (?,?,?,?) RETURNING id')
+    .bind('album-access:'+id+':'+identity.userId+':'+Math.floor(now/day),now,identity.userId,crypto.randomUUID()).first();
+  if(claim){
+    const actor=await actorName(db,identity.userId);
+    await notify(env,ctx,[album.owner_id,...managers.map(row=>row.user_id)].filter(user=>user!==identity.userId),
+      {title:actor+' asked to see an album',body:'“'+album.title+'”'+(message?': '+message:'. Open it to let them in or decline.'),
+        path:'#albums/'+id,key:'access:'+id+':'+identity.userId+':'+now});
+  }
+  return json({status:'pending',requestedAt:now},201);
+}
+async function declineRequest(request,db,identity,access){
+  const body=await payload(request);
+  if(!uuid.test(body.userId??'')||body.decline!==true)throw new RequestError('Choose a request to decline.');
+  await db.prepare('UPDATE shared_album_access_requests SET declined_at=?,declined_by=? WHERE album_id=? AND user_id=? AND declined_at IS NULL')
+    .bind(Date.now(),identity.userId,access.album.id,body.userId).run();
+  return json({requests:await pendingRequests(db,access.album.id)});
+}
+
 async function changePeople(request,env,ctx,identity,access){
   const db=env.DB,{album}=access;
   requireRole(access,'manager','Only album managers can choose who has access.');
@@ -262,6 +323,9 @@ async function changePeople(request,env,ctx,identity,access){
   }
   if(after.size>maxMembers)throw new RequestError('An album can have up to '+maxMembers+' people. Let the whole community view it instead.');
   if(statements.length){
+    // Anyone now added no longer has a request waiting.
+    const granted=[...after.keys()].filter(user=>!before.has(user));
+    if(granted.length)statements.push(db.prepare('DELETE FROM shared_album_access_requests WHERE album_id=? AND user_id IN (SELECT value FROM json_each(?))').bind(album.id,JSON.stringify(granted)));
     statements.push(db.prepare('UPDATE shared_albums SET updated_at=? WHERE id=?').bind(now,album.id));
     await db.batch(statements);
   }
@@ -274,7 +338,7 @@ async function changePeople(request,env,ctx,identity,access){
         path:'#albums/'+album.id,key:album.id+':'+role+':'+now});
     }
   }
-  return json({people:await people(db,album.id,true),added:added.length});
+  return json({people:await people(db,album.id,true),requests:await pendingRequests(db,album.id),added:added.length});
 }
 
 async function checkSpace(env,ctx,size){
@@ -669,6 +733,7 @@ export async function sharedAlbums(request,env,ctx,identity){
     if(method==='POST')return createAlbum(request,db,identity);
     throw new RequestError('Invalid method.',405);
   }
+  if(section==='access'&&!sub)return accessRoute(request,env,ctx,identity,id);
   const access=await albumAccess(db,identity,id);
   if(!section){
     if(method==='GET')return albumDetail(request,env,identity,access);

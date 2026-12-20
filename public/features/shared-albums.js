@@ -253,6 +253,60 @@ async function sendLarge(album,file,fields,signal,progress,maxLarge){
   return result;
 }
 
+// Opening an album link without access: ask the owner and managers to be let in.
+async function accessPage(view,id,startItem){
+  const back=linkButton('Back to Shared albums','#albums','outline','back');
+  const unavailable=()=>{view.innerHTML=heading('Shared albums')+empty('This album is unavailable. It may have been deleted, or you no longer have access.',back);};
+  let state;
+  try{state=await api(base(id)+'/access');}
+  catch(error){if(!view.isConnected)return;if(error.status===404)unavailable();else view.innerHTML=heading('Shared albums')+empty(error.message,back);return;}
+  if(!view.isConnected)return;
+  if(state.status==='member'){albumPage(view,id,startItem);return;}
+  let timer=0;
+  const stop=()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check);};
+  // While a request waits, look again now and then, and open the album once someone lets them in.
+  async function check(){
+    if(document.hidden||!view.isConnected)return;
+    try{
+      const next=await api(base(id)+'/access');
+      if(!view.isConnected)return;
+      if(next.status==='member'){stop();notice('You now have access to this album.');albumPage(view,id,startItem);}
+      else if(next.status!==state.status){state=next;draw();}
+    }catch{}
+  }
+  function draw(){
+    const when=time=>dayFormat.format(time)+', '+new Date(time).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+    const canAsk=state.status==='none'||(state.status==='declined'&&Date.now()>=state.retryAt);
+    view.innerHTML=heading('Shared albums')+'<section class="album-access-request" aria-live="polite">'+
+      '<span class="album-access-icon" aria-hidden="true">'+icon('lock')+'</span>'+
+      (state.status==='pending'?'<h2>Request sent</h2><p>The album’s owner and managers have been asked. You will get a notification when they let you in, and this page opens the album.</p>'+
+        '<p class="muted">Asked '+esc(when(state.requestedAt))+'.</p><div class="form-actions"><button type="button" class="button outline" data-withdraw>Withdraw request</button>'+back+'</div>':
+       !canAsk?'<h2>Your request was declined</h2><p>You can ask again after '+esc(when(state.retryAt))+'.</p><div class="form-actions">'+back+'</div>':
+        '<h2>You need access to this album</h2><p>Ask the album’s owner and managers to let you see it. They will see your name and email address.</p>'+
+        '<form class="stack" data-ask><label class="field">Message (optional)<textarea name="message" rows="2" maxlength="300" placeholder="Hi, I was at the retreat too."></textarea></label>'+
+        '<p role="status" class="muted"></p><div class="form-actions"><button type="submit" class="button primary">'+icon('personPlus')+'Request access</button>'+back+'</div></form>')+
+      '</section>';
+    const form=view.querySelector('[data-ask]');
+    if(form)form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('[type=submit]'),status=form.querySelector('[role=status]');
+      if(button.disabled)return;
+      button.disabled=true;status.textContent='Sending…';
+      try{state=await api(base(id)+'/access',jsonRequest('POST',{message:form.elements.message.value}));draw();}
+      catch(error){status.textContent=error.message;button.disabled=false;}
+    };
+    view.querySelector('[data-withdraw]')?.addEventListener('click',async event=>{
+      event.currentTarget.disabled=true;
+      try{state={...state,...await api(base(id)+'/access',{method:'DELETE'})};notice('Request withdrawn.');draw();}
+      catch(error){notice(error.message);draw();}
+    });
+  }
+  draw();
+  timer=setInterval(check,30000);
+  document.addEventListener('visibilitychange',check);
+  view.addEventListener('panelhide',stop,{once:true});
+}
+
 function albumPage(view,id,startItem){
   view.classList.add('gallery-page','album-page');
   view.innerHTML='<p class="muted gallery-status" role="status">Loading album…</p>';
@@ -282,7 +336,7 @@ function albumPage(view,id,startItem){
       (album.description?'<p class="album-description">'+esc(album.description)+'</p>':'')+
       '<p class="muted album-meta" data-meta></p>'+
       (people.length?'<div class="album-faces" aria-label="'+esc('People who can add photos: '+people.map(p=>p.name).join(', '))+'">'+people.slice(0,6).map(p=>'<span class="library-share-avatar" title="'+esc(p.name)+'">'+esc(p.name.trim()[0]?.toUpperCase()??'?')+'</span>').join('')+(people.length>6?'<span class="library-share-avatar album-faces-more">+'+(people.length-6)+'</span>':'')+'</div>':'')+
-      '</div></section>'+
+      '</div></section>'+(album.canManage?'<section class="album-requests" data-requests hidden aria-label="Access requests"></section>':'')+
       (album.canUpload?'<div class="album-upload"><div class="album-queue" data-queue hidden aria-live="polite"></div></div>':
         '<p class="muted album-view-only">'+icon('lock')+' You can view and download. Ask an album manager if you would like to add photos.</p>')+
       '<div class="gallery-toolbar"><div class="gallery-filters" role="group" aria-label="Show">'+[['all','All'],['image','Photos'],['video','Videos'],...(album.canUpload?[['mine','Mine']]:[])].map(([value,label])=>
@@ -295,7 +349,7 @@ function albumPage(view,id,startItem){
       (album.canManage?'<button type="button" class="button outline" data-cover-selected>'+icon('photo')+'Use as cover</button>':'')+
       '<button type="button" class="button outline danger" data-remove-selected>'+icon('trash')+'Remove</button></div>'+
       '<p class="muted gallery-status" role="status" data-status></p><div class="album-days" data-grid data-density="'+density+'" data-layout="'+layout+'"></div><button class="button outline gallery-more" type="button" data-more hidden>Load more</button>';
-    drawMeta();
+    drawMeta();drawRequests();
     view.querySelector('[data-share]').onclick=event=>openShareLink('#albums/'+album.id,album.title,event.currentTarget);
     view.querySelector('[data-people]').onclick=event=>album.canManage?managePeople(event.currentTarget):showContributors(event.currentTarget,people);
     view.querySelector('[data-settings]')?.addEventListener('click',event=>editSettings(event.currentTarget));
@@ -518,6 +572,45 @@ function albumPage(view,id,startItem){
       event.preventDefault();target.focus();target.scrollIntoView({block:'nearest'});
     });
   }
+  // People who opened the album's link without access and asked to be let in. Managers approve them as viewers
+  // or contributors (through the ordinary people change, which tells them) or decline.
+  function drawRequests(){
+    const box=view.querySelector('[data-requests]');
+    if(!box)return;
+    const requests=album.requests??[];
+    box.hidden=!requests.length;
+    if(!requests.length){box.replaceChildren();return;}
+    const ago=time=>{const minutes=Math.round((Date.now()-time)/60000);return minutes<1?'just now':minutes<60?minutes+' min ago':minutes<1440?Math.round(minutes/60)+' h ago':dayFormat.format(time);};
+    box.innerHTML='<h2>'+icon('personPlus')+(requests.length===1?'1 person asked':requests.length+' people asked')+' to see this album</h2><ul>'+
+      requests.map(r=>'<li data-request="'+esc(r.userId)+'"><span class="library-share-avatar" aria-hidden="true">'+esc(r.name.trim()[0]?.toUpperCase()??'?')+'</span>'+
+        '<span class="album-request-who"><strong>'+esc(r.name)+'</strong><small>'+esc([r.email,ago(r.createdAt)].filter(Boolean).join(' · '))+'</small>'+
+        (r.message?'<q>'+esc(r.message)+'</q>':'')+'</span>'+
+        '<span class="album-request-actions"><select aria-label="Access for '+esc(r.name)+'" data-request-role><option value="viewer">'+roleNames.viewer+'</option><option value="contributor">'+roleNames.contributor+'</option></select>'+
+        '<button type="button" class="button primary" data-approve>'+icon('check')+'Let in</button><button type="button" class="button outline" data-decline>Decline</button></span></li>').join('')+'</ul>';
+  }
+  async function answerRequest(row,approve){
+    const user=row.dataset.request,person=album.requests.find(r=>r.userId===user);
+    row.querySelectorAll('button,select').forEach(control=>{control.disabled=true;});
+    try{
+      if(approve){
+        const role=row.querySelector('[data-request-role]').value;
+        const result=await api(base(album.id)+'/people',jsonRequest('PUT',{people:[{userId:user,role}]}));
+        album.people=result.people;album.requests=result.requests;
+        notice((person?.name??'They')+' can now '+(role==='viewer'?'view':'add photos to')+' this album.');
+      }else{
+        if(!await confirmAction('Decline '+(person?.name??'this person')+'’s request? They are not told, and can ask again tomorrow.',{label:'Decline'})){
+          row.querySelectorAll('button,select').forEach(control=>{control.disabled=false;});return;
+        }
+        album.requests=(await api(base(album.id)+'/access',jsonRequest('PUT',{userId:user,decline:true}))).requests;
+        notice('Request declined.');
+      }
+      drawRequests();
+    }catch(error){notice(error.message);row.querySelectorAll('button,select').forEach(control=>{control.disabled=false;});}
+  }
+  view.addEventListener('click',event=>{
+    const button=event.target.closest('[data-requests] button');
+    if(button)void answerRequest(button.closest('[data-request]'),button.matches('[data-approve]'));
+  });
   function drawMeta(){
     const meta=view.querySelector('[data-meta]');
     if(!meta||!album.counts)return;
@@ -702,7 +795,7 @@ function albumPage(view,id,startItem){
     }catch(error){
       if(active.signal.aborted)return;
       const target=view.querySelector('[data-status]')??view.querySelector('[role=status]');
-      if(!album&&error.status===404){view.innerHTML=heading('Shared albums')+empty('This album is unavailable. It may have been deleted, or you no longer have access.',linkButton('Back to Shared albums','#albums','outline','back'));return;}
+      if(!album&&error.status===404){void accessPage(view,id,startItem);return;}
       if(target)target.textContent=error.message;
       const more=view.querySelector('[data-more]');if(more){more.hidden=false;more.disabled=false;more.textContent='Try again';}
     }finally{active.loading=false;}
@@ -1014,7 +1107,7 @@ function albumPage(view,id,startItem){
       if(busy)return;busy=true;dialog.setAttribute('aria-busy','true');status.textContent='Saving…';
       try{
         const result=await api(base(album.id)+'/people',jsonRequest('PUT',body));
-        album.people=result.people;drawPeople();status.textContent=typeof message==='function'?message(result):message;
+        album.people=result.people;if(result.requests)album.requests=result.requests;drawRequests();drawPeople();status.textContent=typeof message==='function'?message(result):message;
       }catch(error){status.textContent=error.message;drawPeople();}
       finally{busy=false;dialog.removeAttribute('aria-busy');}
     }

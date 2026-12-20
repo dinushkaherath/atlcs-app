@@ -320,3 +320,47 @@ test('uploaders and managers edit an item’s details; the details first recorde
   const listed=(await expect(call('member','/'+id))).items.find(i=>i.id===item.id);
   assert.deepEqual(listed.original,{name:'IMG_4021.jpg',takenAt:taken,camera:'Apple iPhone 15'});
 });
+
+test('people opening an album link without access ask to be let in, and managers approve or decline', async()=>{
+  const {call,accounts,db,settle}=albums();
+  const {id}=await expect(call('staff','','POST',{title:'Retreat'}),201);
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.otherStaff.id,role:'manager'}],notify:false}));
+  // Unknown albums stay unavailable; signed-out visitors must sign in.
+  assert.equal((await call('outsider','/'+crypto.randomUUID()+'/access')).status,404);
+  assert.equal((await call(null,'/'+id+'/access')).status,401);
+  assert.deepEqual((await expect(call('staff','/'+id+'/access'))).status,'member');
+  // The album itself still answers 404 and reveals nothing until they are let in.
+  assert.equal((await call('outsider','/'+id)).status,404);
+  assert.equal((await expect(call('outsider','/'+id+'/access'))).status,'none');
+  const asked=await expect(call('outsider','/'+id+'/access','POST',{message:'I was there too'}),201);
+  assert.equal(asked.status,'pending');
+  // Asking again changes nothing; the owner and the manager were told once.
+  await expect(call('outsider','/'+id+'/access','POST',{}));
+  await settle?.();
+  const notices=db.prepare("SELECT user_id,title,body,path FROM notification_inbox WHERE path=?").all('#albums/'+id);
+  assert.deepEqual(notices.map(n=>n.user_id).sort(),[accounts.staff.id,accounts.otherStaff.id].sort());
+  assert.match(notices[0].body,/I was there too/);
+  // Managers see the request; viewers do not.
+  let album=(await expect(call('otherStaff','/'+id))).album;
+  assert.equal(album.requests.length,1);assert.equal(album.requests[0].userId,accounts.outsider.id);assert.equal(album.requests[0].message,'I was there too');
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:'viewer'}],notify:false}));
+  assert.equal((await expect(call('member','/'+id))).album.requests,undefined);
+  assert.equal((await call('member','/'+id+'/access','PUT',{userId:accounts.outsider.id,decline:true})).status,409);
+  // Declining hides the request and blocks asking again for a day.
+  const declined=await expect(call('otherStaff','/'+id+'/access','PUT',{userId:accounts.outsider.id,decline:true}));
+  assert.equal(declined.requests.length,0);
+  const state=await expect(call('outsider','/'+id+'/access'));
+  assert.equal(state.status,'declined');assert.ok(state.retryAt>Date.now());
+  assert.equal((await call('outsider','/'+id+'/access','POST',{})).status,409);
+  // A day later they can ask again; withdrawing removes it.
+  db.prepare('UPDATE shared_album_access_requests SET declined_at=declined_at-86400001').run();
+  await expect(call('outsider','/'+id+'/access','POST',{}),201);
+  assert.equal((await expect(call('outsider','/'+id+'/access','DELETE'))).status,'none');
+  await expect(call('outsider','/'+id+'/access','POST',{}),201);
+  // Approving adds them and clears the request.
+  const approved=await expect(call('otherStaff','/'+id+'/people','PUT',{people:[{userId:accounts.outsider.id,role:'contributor'}]}));
+  assert.equal(approved.requests.length,0);
+  assert.equal((await expect(call('outsider','/'+id+'/access'))).status,'member');
+  assert.equal((await expect(call('outsider','/'+id))).album.canUpload,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM shared_album_access_requests').get().n,0);
+});

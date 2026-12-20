@@ -187,9 +187,10 @@ def run(engine):
             assert len(ph.evaluate('window.shared[1]'))==2
             expect(bar.get_by_role('button',name='Save to Photos')).to_be_visible()
             ph.context.close()
-          # Someone who was not added cannot open it.
+          # Someone who was not added cannot open it, and is offered Request access instead (tools/browser-album-access.py).
           o=page('Outside Person',width);o.goto(base+'/#albums/'+album)
-          expect(o.get_by_text('This album is unavailable')).to_be_visible(timeout=15000)
+          expect(o.get_by_role('button',name='Request access')).to_be_visible(timeout=15000)
+          expect(o.locator('.album-tile')).to_have_count(0)
           # The contributor removes one of their own photos with Select.
           d2.get_by_role('button',name='Select').click();d2.locator('.album-tile button').first.click()
           d2.get_by_role('button',name='Remove',exact=True).click();d2.locator('dialog[open]').last.get_by_role('button',name='Remove').click()
