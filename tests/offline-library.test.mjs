@@ -195,3 +195,18 @@ test('songTranslations follows links both ways and names songs from the saved li
  assert.deepEqual((await songTranslations('1',detail.links)).map(s=>s.id),[4,2,3]);
  assert.deepEqual(await songTranslations('5',[]),[]);
 });
+
+test('songTranslations asks the server for links when the saved library predates them',async t=>{
+ const library={cursor:1,songs:[song(1,'Hallelujah'),{...song(2,'Aleluya'),lang:'español'}]};
+ const entries=new Map([['/assets/songbase-offline-library-v1.json',Response.json(library)]]);
+ const original=Object.getOwnPropertyDescriptor(globalThis,'caches');
+ Object.defineProperty(globalThis,'caches',{configurable:true,value:{open:async()=>({match:async key=>entries.get(key)?.clone(),put:async()=>{}})}});
+ t.after(()=>original?Object.defineProperty(globalThis,'caches',original):delete globalThis.caches);
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async url=>{calls.push(String(url));return Response.json({title:'Hallelujah',language:'english',lyrics:'',links:[2]});});
+ const {songTranslations,offlineSong}=await import('../public/features/offline-library.js?unlinked');
+ const detail=await offlineSong('1');
+ assert.equal(detail.links,undefined);
+ assert.deepEqual((await songTranslations('1',detail.links)).map(s=>s.id),[2]);
+ assert.ok(calls.some(url=>url.endsWith('/api/songs/1')),calls);
+});

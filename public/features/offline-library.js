@@ -264,6 +264,12 @@ export async function offlineSong(id){
 // and the songs those link to, named from the saved library or the bundled index.
 export async function songTranslations(id,links=[]){
   const saved=await savedLibrary();
+  // A library saved before links were kept has none: ask Songbase through the
+  // server for this song's links until the device downloads a linked copy.
+  if(!links?.length&&Array.isArray(saved?.songs)&&saved.linked!==true&&globalThis.navigator?.onLine!==false){
+    links=await requestJSON('/api/songs/'+id,{},8000).then(detail=>Array.isArray(detail?.links)?detail.links:[],()=>[]);
+  }
+  links=Array.isArray(links)?links:[];
   const songs=Array.isArray(saved?.songs)?saved.songs:await requestJSON('/assets/song-index.json').catch(()=>[]);
   const byId=new Map(songs.map(song=>[song.id,song]));
   const own=Number(id),related=new Set(links);
