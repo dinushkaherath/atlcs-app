@@ -8,6 +8,10 @@ const accountAsset=path=>/^\/assets\/(?:bible\/|rcv\/.*\.json$|ebooks\/|(?:bible
 // Team files (2.7 MB) are only installed for staff: a staff account's app asks for them, and any device keeps
 // one once it has been opened. They stay in SHELL so release checks still cover their imports.
 const STAFF_SHELL=new Set(['/features/staff.js','/features/staff-grid.js','/features/timesheet-zone.js','/features/staff-reports.js','/features/staff-settings.js','/features/staff-students.js','/features/student-filters.js','/features/student-export.js','/vendor/pdfmake.js','/features/appointments.js','/features/staff-dashboard.js','/features/staff-coord.js','/features/staff-library.js','/features/team-history.js','/features/library-viewer.js','/features/library-files.js','/features/library-clash.js','/features/library-history.js','/features/library-share.js','/features/library-comments.js','/features/library-import.js','/features/library-upload.js','/features/library-pdf-text.js','/features/library-organize.js','/office-import.js','/document-tabs.js','/unzip.js','/features/library-editors.js','/features/editor-builds.js','/features/library-studio.js','/features/library-schedule.js','/schedule-calc.js','/features/library-presence.js','/features/library-export.js','/features/library-chart.js','/features/library-print-tab.js','/vendor/office/doc.js','/vendor/office/deck.js','/vendor/office/book.js','/library-sheet.js','/vendor/fflate.js','/features/coord-documents.js','/vendor/ot-text.js','/coord-calc.js','/features/staff-todos.js','/features/staff-ui.js','/staff-calc.js','/styles/staff.css','/features/staff-signups.js']);
+// PDF/ebook files (~2.1 MB, mostly pdf.js + its worker) are only installed once a device
+// opens a PDF or ebook; the fetch handler then keeps them for offline reading, and later
+// releases copy them over when unchanged. They stay in SHELL so release checks cover them.
+const DEFERRED_SHELL=new Set(['/ebooks.js','/features/ebooks.js','/features/pdf-reader.js','/assets/pdfjs/5.7.284/pdf.min.mjs','/assets/pdfjs/5.7.284/pdf.worker.min.mjs','/assets/pdfjs/5.7.284/standard_fonts/FoxitSerif.pfb','/assets/pdfjs/5.7.284/standard_fonts/FoxitSerifBold.pfb','/assets/pdfjs/5.7.284/standard_fonts/LiberationSans-Regular.ttf','/assets/pdfjs/5.7.284/standard_fonts/LiberationSans-Bold.ttf','/assets/ebooks/himself.pdf']);
 const shellFiles=[...SHELL,'/assets/rcv/books.json',...Array.from({length:66},(_,i)=>'/assets/rcv/'+i+'.json')];
 const hashesPath='/shell-hashes.json';
 // This release's hash of every shell file. A repair never reuses anything.
@@ -41,7 +45,7 @@ async function reuseUnchanged(cache,paths,hashes){
   return [...left];
 }
 async function fillAccountFiles(cache,hashes){
-  const paths=shellFiles.filter(accountAsset);
+  const paths=shellFiles.filter(path=>accountAsset(path)&&!DEFERRED_SHELL.has(path));
   const missing=(await Promise.all(paths.map(async path=>(await cache.match(path))?null:path))).filter(Boolean);
   const download=await reuseUnchanged(cache,missing,hashes===undefined?await releaseHashes():hashes);
   await cache.addAll(download.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
@@ -92,10 +96,10 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
   await checkShellVersion();
   const cache=await caches.open(STATIC_CACHE);
   const hashes=await releaseHashes();
-  const paths=await reuseUnchanged(cache,shellFiles.filter(path=>!accountAsset(path)&&!STAFF_SHELL.has(path)),hashes);
+  const paths=await reuseUnchanged(cache,shellFiles.filter(path=>!accountAsset(path)&&!STAFF_SHELL.has(path)&&!DEFERRED_SHELL.has(path)),hashes);
   // Files this device already holds carry over when unchanged: Team files on a staff device, and the
   // signed-in files (Bible text, song indexes), whose reads are still checked when they are served.
-  await reuseUnchanged(cache,[...STAFF_SHELL,...shellFiles.filter(accountAsset)],hashes);
+  await reuseUnchanged(cache,[...STAFF_SHELL,...DEFERRED_SHELL,...shellFiles.filter(accountAsset)],hashes);
   await cache.addAll(paths.map(path=>new Request(new URL(path,self.location.href),{cache:'reload',redirect:'error'})));
   if(await signedIn())await fillAccountFiles(cache,hashes);
   // The next release compares its hashes with these.
@@ -340,7 +344,7 @@ self.addEventListener('fetch',event=>{
     }
     try{
       const res=await fetch(req);
-      if(cache&&(!shellAsset||STAFF_SHELL.has(u.pathname)&&!u.search)&&res.status===200&&!res.redirected&&!/^(?:audio|video)\//i.test(res.headers.get('content-type')||'')&&
+      if(cache&&(!shellAsset||(STAFF_SHELL.has(u.pathname)||DEFERRED_SHELL.has(u.pathname))&&!u.search)&&res.status===200&&!res.redirected&&!/^(?:audio|video)\//i.test(res.headers.get('content-type')||'')&&
         !/\b(?:private|no-store)\b/i.test(res.headers.get('cache-control')||'')) {
         cacheWrite=cache.put(req,res.clone()).catch(()=>{});
       }

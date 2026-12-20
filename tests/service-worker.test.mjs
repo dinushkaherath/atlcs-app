@@ -154,3 +154,15 @@ test('an update copies unchanged shell files from the previous release and leave
  assert.ok(!downloaded.some(path=>/staff|library-/.test(path)));
  assert.deepEqual(await (await next.match(at('/shell-hashes.json'))).json(),hashes);
 });
+
+test('PDF/ebook files are deferred at install and kept after first open',async()=>{
+ const handlers={},downloaded=[];
+ const self={location:{href:'https://example.test/sw.js?v=test',origin:'https://example.test'},addEventListener:(name,fn)=>handlers[name]=fn,skipWaiting:async()=>{}};
+ vm.runInNewContext(source,{self,URL,Request,fetch:async()=>Response.json({version:'test',signedIn:true}),caches:{open:async()=>({match:async()=>null,addAll:async items=>{downloaded.push(...items.map(item=>new URL(item.url).pathname));}})}});
+ let install;handlers.install({waitUntil:p=>install=p});await install;
+ assert.ok(!downloaded.some(path=>/pdfjs|pdf-reader|ebooks/.test(path)),'deferred PDF files downloaded at install: '+downloaded.filter(path=>/pdf|ebook/.test(path)));
+ // First open fetches and keeps the file, so later opens work offline.
+ const t=setup(new Response('pdf engine'));
+ assert.equal(await (await t.request('/assets/pdfjs/5.7.284/pdf.worker.min.mjs')).text(),'pdf engine');
+ assert.equal(t.writes.length,1);
+});
