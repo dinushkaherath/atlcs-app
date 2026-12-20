@@ -1429,6 +1429,13 @@
       "when": 1796120001200,
       "tag": "0205_library_attached",
       "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "6",
+      "when": 1796120001300,
+      "tag": "0206_album_item_metadata",
+      "breakpoints": true
     }
   ]
 }

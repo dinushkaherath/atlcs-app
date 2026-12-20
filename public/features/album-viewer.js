@@ -1,6 +1,6 @@
 import {api} from '../api.js';
 import {esc,icon,iconButton,notice,confirmAction,showDialog,openShareLink,get,put} from '../ui.js';
-import {jsonRequest,protectInput} from './forms.js';
+import {jsonRequest,protectInput,protectDialog} from './forms.js';
 import {zoomStage} from './zoom-stage.js';
 import {photoLibrary,fetchFile,canShareFiles,shareFiles,shareLimit} from './save-to-photos.js';
 
@@ -16,7 +16,11 @@ export const durationLabel=ms=>{
   return h?h+':'+String(m).padStart(2,'0')+':'+s:m+':'+s;
 };
 // A file's own date is often just when it was chosen; show it only when it says something.
-export const meaningfulTaken=item=>Boolean(item.takenAt&&(item.camera||Math.abs(item.takenAt-item.createdAt)>10*60000));
+export const meaningfulTaken=item=>Boolean(item.takenAt&&(item.camera||item.edited||Math.abs(item.takenAt-item.createdAt)>10*60000));
+// A time as the value of a datetime-local field, in this device's time zone, and back.
+const localInput=time=>time?new Date(time-new Date(time).getTimezoneOffset()*60000).toISOString().slice(0,16):'';
+const fromLocalInput=value=>{const time=value?new Date(value).getTime():NaN;return Number.isFinite(time)?time:null;};
+const sameDetails=(a,b)=>a.name===b.name&&(a.takenAt??null)===(b.takenAt??null)&&(a.camera??null)===(b.camera??null);
 const url=(album,item,query='')=>'/api/albums/'+album+'/items/'+item+query;
 const initial=name=>esc(name.trim()[0]?.toUpperCase()??'?');
 const infoKey='album-viewer-info';
@@ -74,7 +78,7 @@ function since(time){
 }
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute,onSocial,onPreview}){
+export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemove,onCover,onRoute,onSocial,onPreview,onDetails}){
   const library=photoLibrary();
   const dialog=document.createElement('dialog');
   dialog.className='album-viewer';
@@ -158,6 +162,67 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     rows.push(['File size',sizeLabel(entry.size)],['File name',entry.name]);
     return rows;
   }
+  // Once the name, date taken or camera has been changed, the details first recorded are listed beneath, as a backup.
+  function originalDetails(entry){
+    const original=entry.original;
+    if(!entry.edited||!original||sameDetails(original,entry))return entry.edited?`<p class="muted album-viewer-edited">Details edited by ${esc(entry.edited.by)} · ${esc(when.format(entry.edited.at))}</p>`:'';
+    const rows=[['File name',original.name],['Taken',original.takenAt?when.format(original.takenAt):'Not recorded'],['Camera',original.camera||'Not recorded']];
+    return `<details class="album-viewer-original"><summary>Original details</summary>
+        <dl class="album-viewer-details">${rows.map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+        <p class="muted">Edited by ${esc(entry.edited.by)} · ${esc(when.format(entry.edited.at))}. The original file is unchanged; Download original keeps its own embedded details.</p>
+      </details>`;
+  }
+  // Edit the file name, date taken and camera. The details first recorded stay on the server and can be restored.
+  function editDetails(entry,opener){
+    const original=entry.original??{name:entry.name,takenAt:entry.takenAt,camera:entry.camera};
+    const hint=(value,blank)=>`<small class="muted">Original: ${esc(value||blank)}</small>`;
+    const edit=document.createElement('dialog');
+    edit.className='action-dialog album-details-dialog';
+    edit.innerHTML=`<h2>Edit details</h2><form class="stack" method="dialog">
+        <label class="field">File name<input name="name" maxlength="160" required value="${esc(entry.name)}" autocomplete="off">${hint(original.name,'')}</label>
+        <label class="field">Date taken<input name="takenAt" type="datetime-local" value="${esc(localInput(entry.takenAt))}">${hint(original.takenAt?when.format(original.takenAt):'','Not recorded')}</label>
+        <label class="field">Camera<input name="camera" maxlength="80" value="${esc(entry.camera??'')}" placeholder="Apple iPhone 15" autocomplete="off">${hint(original.camera,'Not recorded')}</label>
+        <p class="muted">Changes the details shown in the album. The original file, and the details first recorded, are kept.</p>
+        ${entry.edited?`<button type="button" class="button outline" data-restore>${icon('undo')}Restore original details</button>`:''}
+        <p role="status" class="muted"></p>
+        <div class="form-actions"><button type="button" class="button outline" data-cancel>Cancel</button><button type="submit" class="button primary">Save</button></div></form>`;
+    edit.addEventListener('close',()=>{edit.remove();if(opener?.isConnected)opener.focus({preventScroll:true});},{once:true});
+    dialog.append(edit);showDialog(edit);
+    const form=edit.querySelector('form'),status=form.querySelector('[role=status]'),save=form.querySelector('[type=submit]');
+    const editGuard=protectInput(form);
+    protectDialog(edit,editGuard,{closeButton:form.querySelector('[data-cancel]')});
+    const apply=updated=>{
+      Object.assign(entry,{name:updated.name,takenAt:updated.takenAt,camera:updated.camera,original:updated.original,edited:updated.edited});
+      editGuard.saved();edit.close();
+      if(item()?.id===entry.id){find('[data-title]').textContent=entry.caption||entry.name;drawPanel(entry);}
+      onDetails?.(entry);
+    };
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(save.disabled)return;
+      const name=form.elements.name.value.trim();
+      if(!name){status.textContent='Enter a file name.';return;}
+      const takenAt=fromLocalInput(form.elements.takenAt.value);
+      if(form.elements.takenAt.value&&takenAt===null){status.textContent='Enter a valid date taken.';return;}
+      save.disabled=true;status.textContent='Saving…';
+      try{
+        const {item:updated}=await api('albums/'+album.id+'/items/'+entry.id,jsonRequest('PUT',{name,takenAt,camera:form.elements.camera.value}));
+        apply(updated);notice('Details saved.');
+      }catch(error){status.textContent=error.message;}
+      finally{save.disabled=false;}
+    };
+    form.querySelector('[data-restore]')?.addEventListener('click',async event=>{
+      const button=event.currentTarget;
+      if(!await confirmAction('Put back the file name, date taken and camera this item had when it was added?',{label:'Restore'}))return;
+      button.disabled=true;status.textContent='Restoring…';
+      try{
+        const {item:updated}=await api('albums/'+album.id+'/items/'+entry.id,jsonRequest('PUT',{restore:true}));
+        apply(updated);notice('Original details restored.');
+      }catch(error){status.textContent=error.message;}
+      finally{button.disabled=false;}
+    });
+    form.elements.name.focus();
+  }
   function drawPanel(entry){
     const editable=entry.mine||album.canManage;
     const canCover=album.canManage&&(entry.thumb||entry.mime.startsWith('image/'));
@@ -186,7 +251,11 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
           <button type="submit" class="icon-button primary" aria-label="Post comment" title="Post comment (Ctrl+Enter)" disabled>${icon('next')}</button>
         </form>
       </section>
-      <dl class="album-viewer-details">${details(entry).map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+      <section class="album-viewer-facts">
+        ${editable?`<div class="album-viewer-facts-head"><h3>Details</h3><button type="button" class="button outline" data-edit-details>${icon('edit')}Edit details</button></div>`:''}
+        <dl class="album-viewer-details">${details(entry).map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+        ${originalDetails(entry)}
+      </section>
       <section class="album-viewer-actions">
         ${library?`<button type="button" class="button primary album-save-photos" data-save-photos>${icon('download')}<span>Save to Photos</span></button><progress max="1" value="0" hidden data-save-progress></progress>`:''}
         <a class="button outline" href="${esc(url(album.id,entry.id,'?download=1'))}" download="${esc(entry.name)}">${icon('download')}${library?'Download to Files':'Download original'}</a>
@@ -216,6 +285,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
       };
     }
     panel.querySelector('[data-cover]')?.addEventListener('click',()=>onCover(entry));
+    panel.querySelector('[data-edit-details]')?.addEventListener('click',event=>editDetails(entry,event.currentTarget));
     bindTags(entry);
     panel.querySelector('[data-save-photos]')?.addEventListener('click',()=>{void saveToPhotos(entry);});
     syncSave(entry);
@@ -947,6 +1017,7 @@ export function openAlbumViewer(host,{album,items,index,opener,onCaption,onRemov
     event.preventDefault();
   },{passive:false,signal:listening.signal});
   dialog.addEventListener('keydown',event=>{
+    if(event.target.closest('.album-details-dialog'))return;
     if(event.target.closest('textarea,input,select')||event.altKey||event.ctrlKey||event.metaKey)return;
     const inVideo=event.target.closest('video');
     const arrows={ArrowLeft:[60,0],ArrowRight:[-60,0],ArrowUp:[0,60],ArrowDown:[0,-60]};

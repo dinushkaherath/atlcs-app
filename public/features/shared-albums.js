@@ -547,6 +547,15 @@ function albumPage(view,id,startItem){
         const img=view.querySelector('.album-tile[data-item="'+changed.id+'"] img');if(img)img.src=itemURL(album.id,changed.id,thumbQuery(changed));
       },
       onSocial:changed=>{const shown=items.get(changed.id);if(shown&&shown!==changed){shown.reactions=changed.reactions;shown.comments=changed.comments;shown.tags=changed.tags;}syncSocialBadge(changed);},
+      // Edited details update the tile in place; a changed date taken moves it when the album next loads.
+      onDetails:changed=>{
+        const shown=items.get(changed.id);
+        if(shown&&shown!==changed)Object.assign(shown,{name:changed.name,takenAt:changed.takenAt,camera:changed.camera,original:changed.original,edited:changed.edited});
+        const button=view.querySelector('.album-tile[data-item="'+changed.id+'"] button');
+        if(!button)return;
+        button.title=changed.caption||changed.name;
+        button.setAttribute('aria-label',tileLabel(shown??changed));
+      },
       onCaption:changed=>{const tileButton=view.querySelector('.album-tile[data-item="'+changed.id+'"] button');if(tileButton)tileButton.title=changed.caption||changed.name;},
       onCover:async chosen=>{
         try{const result=await api(base(album.id),jsonRequest('PUT',{cover:chosen.id,revision:album.revision}));album={...album,...result.album};drawCover();notice('Album cover changed.');}
@@ -603,13 +612,16 @@ function albumPage(view,id,startItem){
     return '<span class="album-social-badge" aria-hidden="true">'+(item.reactions?'<span>'+icon('heart')+item.reactions+'</span>':'')+
       (item.comments?'<span>'+icon('message')+item.comments+'</span>':'')+'</span>';
   }
+  function tileLabel(item){
+    return (item.mime.startsWith('image/')?'View photo ':'Play video ')+(item.caption||item.name)+(item.duration?', '+durationLabel(item.duration):'')+', added by '+item.uploader+
+      (item.reactions?', '+item.reactions+(item.reactions===1?' reaction':' reactions'):'')+(item.comments?', '+item.comments+(item.comments===1?' comment':' comments'):'');
+  }
   function syncSocialBadge(item){
     const button=view.querySelector('.album-tile[data-item="'+item.id+'"] button');
     if(!button)return;
     button.querySelector('.album-social-badge')?.remove();
     button.insertAdjacentHTML('beforeend',socialBadge(item));
-    const label=button.getAttribute('aria-label').replace(/, \d+ reactions?|, \d+ comments?/g,'');
-    button.setAttribute('aria-label',label+(item.reactions?', '+item.reactions+(item.reactions===1?' reaction':' reactions'):'')+(item.comments?', '+item.comments+(item.comments===1?' comment':' comments'):''));
+    button.setAttribute('aria-label',tileLabel(items.get(item.id)??item));
   }
   function tile(item,{place=false}={}){
     if(!view.querySelector('[data-grid]')||items.has(item.id))return;
@@ -621,8 +633,7 @@ function albumPage(view,id,startItem){
     const grid=daySection(dateOf(item),before);
     items.set(item.id,item);
     const image=item.mime.startsWith('image/'),url=itemURL(album.id,item.id);
-    const label=(image?'View photo ':'Play video ')+(item.caption||item.name)+(item.duration?', '+durationLabel(item.duration):'')+', added by '+item.uploader+
-      (item.reactions?', '+item.reactions+(item.reactions===1?' reaction':' reactions'):'')+(item.comments?', '+item.comments+(item.comments===1?' comment':' comments'):'');
+    const label=tileLabel(item);
     const article=document.createElement('article');
     article.className='gallery-tile album-tile';article.dataset.item=item.id;
     article.style.setProperty('--r',tileRatio(item).toFixed(3));

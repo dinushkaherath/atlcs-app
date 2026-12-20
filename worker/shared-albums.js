@@ -92,11 +92,15 @@ async function people(db,id,includeViewers){
 const itemColumns=`i.id,i.name,i.caption,i.mime,i.size,i.width,i.height,i.taken_at,i.created_at,i.uploader_id,i.duration,i.camera,
   i.thumb_key IS NOT NULL AS thumb,substr(i.thumb_key,-8) AS thumb_v,i.display_key IS NOT NULL AS display,coalesce(p.name,'') AS uploader,
   (SELECT count(*) FROM shared_album_reactions r WHERE r.item_id=i.id) AS reactions,(SELECT count(*) FROM shared_album_comments c WHERE c.item_id=i.id) AS comments,
-  (SELECT count(*) FROM shared_album_tags t WHERE t.item_id=i.id) AS tags`;
+  (SELECT count(*) FROM shared_album_tags t WHERE t.item_id=i.id) AS tags,
+  i.original_name,i.original_taken_at,i.original_camera,i.metadata_edited_at,(SELECT name FROM profiles e WHERE e.user_id=i.metadata_edited_by) AS edited_by`;
 const itemShape=(row,identity,manager)=>({id:row.id,name:row.name,caption:row.caption,mime:row.mime,size:row.size,
   width:row.width,height:row.height,takenAt:row.taken_at,createdAt:row.created_at,duration:row.duration,camera:row.camera,
   uploader:row.uploader||'ACS member',thumb:Boolean(row.thumb),thumbVersion:row.thumb_v??null,display:Boolean(row.display),mine:row.uploader_id===identity.userId,canRemove:manager||row.uploader_id===identity.userId,
-  reactions:row.reactions??0,comments:row.comments??0,tags:row.tags??0});
+  reactions:row.reactions??0,comments:row.comments??0,tags:row.tags??0,
+  // The details as first recorded, kept as a backup; edited says who last changed the name, date taken or camera.
+  original:{name:row.original_name??row.name,takenAt:row.original_name==null?row.taken_at:row.original_taken_at,camera:row.original_name==null?row.camera:row.original_camera},
+  edited:row.metadata_edited_at?{at:row.metadata_edited_at,by:row.edited_by||'ACS member'}:null});
 
 // Items by when they were added, or by when they were taken (the photo's own date, or when it was added if it has none).
 const sortOrders={
@@ -593,9 +597,34 @@ async function itemRoute(request,env,ctx,identity,access,itemId,action){
   if(request.method==='PUT'&&!action){
     if(!mine&&!manager)throw new RequestError('Only the person who added this or an album manager can change it.',403);
     const body=await payload(request);
-    const caption=short(body.caption,500);
-    await db.prepare('UPDATE shared_album_items SET caption=? WHERE id=?').bind(caption,item.id).run();
-    return json({caption});
+    const now=Date.now(),sets=[],values=[];
+    if(body.caption!==undefined){sets.push('caption=?');values.push(short(body.caption,500));}
+    // Name, date taken and camera can be edited; the originals stay in original_* and Restore puts them back.
+    if(body.restore===true){
+      sets.push('name=coalesce(original_name,name)','taken_at=CASE WHEN original_name IS NULL THEN taken_at ELSE original_taken_at END',
+        'camera=CASE WHEN original_name IS NULL THEN camera ELSE original_camera END','metadata_edited_at=NULL','metadata_edited_by=NULL');
+    }else{
+      let changed=false;
+      if(body.name!==undefined){
+        const name=short(String(body.name??''),160).replace(/[\u0000-\u001f\\/]/g,' ').trim();
+        if(!name)throw new RequestError('Enter a file name.');
+        sets.push('name=?');values.push(name);changed=true;
+      }
+      if(body.takenAt!==undefined){
+        const taken=body.takenAt===null?null:moment(body.takenAt);
+        if(body.takenAt!==null&&taken===null)throw new RequestError('Enter a date taken between 1970 and 2099.');
+        sets.push('taken_at=?');values.push(taken);changed=true;
+      }
+      if(body.camera!==undefined){
+        sets.push('camera=?');values.push(short(String(body.camera??''),80).replace(/[\u0000-\u001f]/g,' ').trim()||null);changed=true;
+      }
+      if(changed){sets.push('metadata_edited_at=?','metadata_edited_by=?');values.push(now,identity.userId);}
+    }
+    if(!sets.length)throw new RequestError('Nothing to change.');
+    await db.prepare('UPDATE shared_album_items SET '+sets.join(',')+' WHERE id=?').bind(...values,item.id).run();
+    const row=await db.prepare(`SELECT ${itemColumns} FROM shared_album_items i LEFT JOIN profiles p ON p.user_id=i.uploader_id WHERE i.id=?`).bind(item.id).first();
+    const updated=itemShape(row,identity,manager);
+    return json({caption:updated.caption,item:updated});
   }
   if(request.method==='DELETE'&&!action){
     if(!mine&&!manager)throw new RequestError('Only the person who added this or an album manager can remove it.',403);

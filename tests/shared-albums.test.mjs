@@ -283,3 +283,40 @@ test('people who can open an album tag people in its photos, with or without a f
   await expect(call('otherStaff','/'+id+'/items/'+item.id,'DELETE'));
   assert.equal(db.prepare('SELECT count(*) n FROM shared_album_tags').get().n,0);
 });
+
+test('uploaders and managers edit an item’s details; the details first recorded are kept and can be restored', async()=>{
+  const {call,accounts,db}=albums();
+  const {id}=await expect(call('staff','','POST',{title:'Details'}),201);
+  await expect(call('staff','/'+id+'/people','PUT',{people:[{userId:accounts.member.id,role:'viewer'},{userId:accounts.otherStaff.id,role:'contributor'}],notify:false}));
+  const taken=Date.UTC(2026,9,3,13,15);
+  const {item}=await expect(call('otherStaff','/'+id+'/items?name=IMG_4021.jpg&type=image/jpeg&taken='+taken+'&camera=Apple%20iPhone%2015','POST',jpeg(),{'content-type':'image/jpeg'}),201);
+  // The insert records the originals, whichever Worker added the item.
+  const stored=db.prepare('SELECT original_name,original_taken_at,original_camera FROM shared_album_items WHERE id=?').get(item.id);
+  assert.deepEqual({...stored},{original_name:'IMG_4021.jpg',original_taken_at:taken,original_camera:'Apple iPhone 15'});
+  const path='/'+id+'/items/'+item.id;
+  // Viewers cannot edit; the uploader can, and the change is attributed.
+  assert.equal((await call('member',path,'PUT',{name:'Mine.jpg'})).status,403);
+  const later=Date.UTC(2026,9,4,9,0);
+  let edited=(await expect(call('otherStaff',path,'PUT',{name:'Sunrise on the lake.jpg',takenAt:later,camera:'Canon EOS R6'}))).item;
+  assert.equal(edited.name,'Sunrise on the lake.jpg');assert.equal(edited.takenAt,later);assert.equal(edited.camera,'Canon EOS R6');
+  assert.deepEqual(edited.original,{name:'IMG_4021.jpg',takenAt:taken,camera:'Apple iPhone 15'});
+  assert.equal(edited.edited.by.length>0,true);
+  // Bad values are refused; a date can be cleared, and a manager can edit too.
+  assert.equal((await call('otherStaff',path,'PUT',{name:'  '})).status,400);
+  assert.equal((await call('otherStaff',path,'PUT',{takenAt:-5})).status,400);
+  edited=(await expect(call('staff',path,'PUT',{takenAt:null,camera:''}))).item;
+  assert.equal(edited.takenAt,null);assert.equal(edited.camera,null);
+  // A caption change alone does not mark the details edited.
+  const {item:other}=await expect(call('otherStaff','/'+id+'/items?name=b.jpg&type=image/jpeg','POST',jpeg(),{'content-type':'image/jpeg'}),201);
+  const captioned=await expect(call('otherStaff','/'+id+'/items/'+other.id,'PUT',{caption:'Hello'}));
+  assert.equal(captioned.caption,'Hello');assert.equal(captioned.item.edited,null);
+  // The originals cannot be overwritten, even directly in the database.
+  assert.throws(()=>db.prepare("UPDATE shared_album_items SET original_name='x' WHERE id=?").run(item.id),/kept as first recorded/);
+  // Restore puts the originals back and clears the edit mark.
+  const restored=(await expect(call('otherStaff',path,'PUT',{restore:true}))).item;
+  assert.equal(restored.name,'IMG_4021.jpg');assert.equal(restored.takenAt,taken);assert.equal(restored.camera,'Apple iPhone 15');
+  assert.equal(restored.edited,null);
+  // The listing carries the same details.
+  const listed=(await expect(call('member','/'+id))).items.find(i=>i.id===item.id);
+  assert.deepEqual(listed.original,{name:'IMG_4021.jpg',takenAt:taken,camera:'Apple iPhone 15'});
+});
