@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {googleImport,googleLink,parseFolder} from '../worker/library-google.js';
+import {googleImport,googleLink,pageTabs,parseFolder} from '../worker/library-google.js';
 
 const doc='1TFYNzuZJTgNGzGmjraZ58ZVOh9_YoKeBnU-opWgXQL4',folder='15uNXeRBIhVvZJIhL4yTw4IsStMhUaaxl',file='108RHF3bQb6dgOByv_KMGzHuktJOwU_jL';
 const me={email:'staff@example.com'};
@@ -92,7 +92,12 @@ test('a Google Doc tab exports on its own, and tabs are listed only through a co
   await ask('google='+link+'&download=1&tab=t.abc123',fetcher);
   assert.match(asked,/\/export\?format=docx.*&tab=t\.abc123$/);
   await assert.rejects(ask('google='+link+'&download=1&tab=bad%20id',fetcher),/tab could not be found/);
-  // Without a connected Google account the list is empty, so the import keeps the document whole.
-  const listed=await (await ask('google='+link+'&tabs=1',()=>assert.fail('no request'))).json();
-  assert.deepEqual(listed,{tabs:[]});
+  // Tabs come from the document's public page; one that cannot be read leaves the document whole.
+  const html='<script>DOCS_modelChunk = {"parts":[{"commands":[{"ty":"mkch","d":[[1,"Tab 1"]]},{"ty":"ac","d":["t.abc",[1,"Zion \\"Z\\""],[1]]},{"ty":"ac","d":["t.def",[1,"Nathan "],[2]]},{"ty":"is","ibi":1,"s":"text"}]}]}</script>';
+  assert.deepEqual(pageTabs(html),[{id:'t.0',title:'Tab 1'},{id:'t.abc',title:'Zion "Z"'},{id:'t.def',title:'Nathan'}]);
+  assert.deepEqual(pageTabs('{"ty":"mkch","d":[[1,"Tab 1"]]}'),[]);
+  const listed=await (await ask('google='+link+'&tabs=1',async url=>{assert.match(url,/\/document\/d\/[^/]+\/edit$/);return new Response(html);})).json();
+  assert.deepEqual(listed.tabs.map(tab=>tab.id),['t.0','t.abc','t.def']);
+  const none=await (await ask('google='+link+'&tabs=1',async()=>new Response('',{status:404}))).json();
+  assert.deepEqual(none,{tabs:[]});
 });

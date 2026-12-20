@@ -121,8 +121,28 @@ async function download(link,fetcher,tab=null){
 // GET ?google=<link>&tabs=1 lists a Google Doc's tabs [{id,title}] through the Docs API, as the connected
 // Google account (Library storage panel); an empty list means one tab, or that they could not be read.
 // GET ?google=<link>&download=1&tab=<id> exports that one tab.
+// The tabs of a Google Doc from its public page: the first tab ("mkch") and each later one ("ac") with its id.
+// The first tab's id is t.0. Returns [] for a document with one tab or a page it cannot read.
+export function pageTabs(html){
+  const read=value=>{try{return JSON.parse('"'+value+'"');}catch{return '';}};
+  const first=/\{"ty":"mkch","d":\[\[1,"((?:[^"\\]|\\.)*)"\]/.exec(html);
+  const tabs=first?[{id:'t.0',title:read(first[1])}]:[];
+  for(const match of html.matchAll(/\{"ty":"ac","d":\["((?:[^"\\]|\\.)*)",\[1,"((?:[^"\\]|\\.)*)"\]/g)){
+    const id=read(match[1]);
+    if(tabId.test(id)&&!tabs.some(tab=>tab.id===id)&&tabs.length<50)tabs.push({id,title:read(match[2])});
+  }
+  return tabs.length>1?tabs.map(tab=>({...tab,title:tab.title.trim().slice(0,100)})):[];
+}
 export async function documentTabs(link,env,fetcher=fetch){
-  if(link.type!=='document'||!env||!await driveConnected(env))return json({tabs:[]});
+  if(link.type!=='document')return json({tabs:[]});
+  // Anyone with the link can open the page, so no Google account is needed.
+  try{
+    const keyed=link.key?'?resourcekey='+encodeURIComponent(link.key):'';
+    const page=await fetchGoogle('https://docs.google.com/document/d/'+link.id+'/edit'+keyed,fetcher,'text/html');
+    const tabs=pageTabs(await page.text());
+    if(tabs.length)return json({tabs});
+  }catch{}
+  if(!env||!await driveConnected(env))return json({tabs:[]});
   const props='tabProperties(tabId,title)',fields='tabs('+props+',childTabs('+props+',childTabs('+props+',childTabs('+props+'))))';
   const base=env.ACS_DRIVE_TEST_GOOGLE||'https://docs.googleapis.com';
   let response;
