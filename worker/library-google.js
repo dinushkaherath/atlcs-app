@@ -91,7 +91,25 @@ function fileName(header){
 }
 const clean=name=>name.normalize('NFC').replace(/[\x00-\x1f\x7f/\\]/g,' ').replace(/\s+/g,' ').trim().slice(0,170);
 
-async function download(link,fetcher,tab=null){
+// A file Google will not hand out publicly (a large file's virus-scan or quota page) is read as the connected Drive account,
+// which can open what was shared with it. Returns a response like Google's own download, or null.
+async function driveCopy(link,env,fetcher){
+  if(!env||!await driveConnected(env).catch(()=>false))return null;
+  const id=encodeURIComponent(link.id);
+  const about=await driveFetch(env,fetcher,'/drive/v3/files/'+id+'?fields=name,size,mimeType').catch(()=>null);
+  if(!about?.ok){about?.body?.cancel();return null;}
+  const meta=await about.json().catch(()=>({}));
+  const size=Number(meta.size)||0,type=String(meta.mimeType||'application/octet-stream');
+  if(!size||type.startsWith('application/vnd.google-apps.'))return null;
+  const headers={'content-type':type,'content-length':String(size),'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(meta.name||'Google file')};
+  // Too large to copy here: answer with the size alone, and the file stays in Google Drive.
+  if(size>maxGoogleMedia)return new Response(null,{headers});
+  const body=await driveFetch(env,fetcher,'/drive/v3/files/'+id+'?alt=media',{signal:AbortSignal.timeout(300000)}).catch(()=>null);
+  if(!body?.ok){body?.body?.cancel();return null;}
+  return new Response(body.body,{headers});
+}
+
+async function download(link,fetcher,tab=null,env=null){
   const keyed=link.key?'&resourcekey='+encodeURIComponent(link.key):'';
   if(link.type==='form')throw new RequestError('Google Forms cannot be copied out of Google. Make a new form in the Library instead.');
   if(link.type==='folder')throw new RequestError('Choose a file, not a folder.');
@@ -99,15 +117,25 @@ async function download(link,fetcher,tab=null){
   const href=format
     ?'https://docs.google.com/'+format.path+'/d/'+link.id+'/'+format.query+keyed+(tab&&link.type==='document'?'&tab='+encodeURIComponent(tab):'')
     :'https://drive.usercontent.google.com/download?id='+link.id+'&export=download&confirm=t'+keyed;
-  const response=await fetchGoogle(href,fetcher,'*/*');
-  const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  let response=await fetchGoogle(href,fetcher,'*/*').catch(async error=>{
+    if(format||error.status!==403)throw error;
+    return await driveCopy(link,env,fetcher)??Promise.reject(error);
+  });
+  let type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
   // A web page in place of a file means Google asked for a sign-in or showed a warning.
+  if(type==='text/html'&&!format){
+    response.body?.cancel();
+    response=await driveCopy(link,env,fetcher);
+    if(!response)throw new RequestError(notShared,403);
+    type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  }
   if(type==='text/html'){response.body?.cancel();throw new RequestError(notShared,403);}
   const length=Number(response.headers.get('content-length'));
   let name=clean(fileName(response.headers.get('content-disposition')||''))||'Google file';
   if(format&&!name.toLowerCase().endsWith(format.ext))name+=format.ext;
   // A large photo or video is linked rather than copied, so it opens from Google Drive.
-  if(!format&&length>maxGoogleMedia&&(/^(image|video)\//.test(type)||media.test(name))){
+  // So is any other file too large to copy here, such as a long audio recording.
+  if(!format&&(length>maxGoogleMedia&&(/^(image|video)\//.test(type)||media.test(name))||length>maxGoogleFile)){
     response.body?.cancel();
     return new Response(JSON.stringify({link:linkFor(link),name,size:length,type}),{headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Google-Link':'1'}});
   }
@@ -175,7 +203,7 @@ export async function googleImport(request,identity,fetcher=fetch,env=null){
   if(url.searchParams.has('tabs'))return documentTabs(link,env,fetcher);
   const tab=url.searchParams.get('tab');
   if(tab!==null&&!tabId.test(tab))throw new RequestError('That tab could not be found.');
-  if(url.searchParams.has('download'))return download(link,fetcher,tab);
+  if(url.searchParams.has('download'))return download(link,fetcher,tab,env);
   if(link.type==='folder'){
     const keyed=link.key?'&resourcekey='+encodeURIComponent(link.key):'';
     const response=await fetchGoogle('https://drive.google.com/embeddedfolderview?id='+link.id+keyed,fetcher,'text/html');
@@ -190,10 +218,10 @@ export async function googleImport(request,identity,fetcher=fetch,env=null){
 // Copies a Google file for the Library to store, so it does not pass through the browser.
 // Returns a File, or {link,name} for a large photo or video that stays in Google Drive.
 // Files over `maxBytes` are refused with 413 so the browser uploads them in parts instead.
-export async function googleCopy(value,maxBytes,fetcher=fetch){
+export async function googleCopy(value,maxBytes,fetcher=fetch,env=null){
   const link=googleLink(value);
   if(!link||link.type==='folder')throw new RequestError('Paste a link to a Google Drive file, or to a Google Doc, Sheet or Slides presentation.');
-  const response=await download(link,fetcher);
+  const response=await download(link,fetcher,null,env);
   if(response.headers.get('x-google-link'))return response.json();
   const name=decodeURIComponent(response.headers.get('x-file-name')||'')||'Google file';
   const tooLarge=()=>new RequestError('Too large to copy in one piece.',413);

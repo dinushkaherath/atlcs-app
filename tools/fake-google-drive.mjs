@@ -110,7 +110,7 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
         }
         return new Response(item.bytes,{headers:{'Content-Type':item.type,'Content-Length':String(item.bytes.length)}});
       }
-      return reply({id:item.id,size:String(item.bytes.length),trashed:false,appProperties:item.appProperties,md5Checksum:createHash('md5').update(item.bytes).digest('hex')});
+      return reply({id:item.id,name:item.name,mimeType:item.type,size:String(item.bytes.length),trashed:false,appProperties:item.appProperties,md5Checksum:createHash('md5').update(item.bytes).digest('hex')});
     }
     return reply({error:'unknown '+method+' '+path},{status:404});
   }

@@ -78,7 +78,10 @@ test('photos and videos over 25 MB come back as a link to Google Drive instead o
   response=await ask(link,reply('application/pdf',30_000_000,'Book.pdf'));
   assert.equal(response.headers.get('x-google-link'),null);
   response.body.cancel();
-  await assert.rejects(ask(link,reply('application/pdf',300_000_000,'Book.pdf')),/200 MB/);
+  // Any file too large to copy, such as a long recording, stays in Google Drive too.
+  response=await ask(link,reply('audio/wav',300_000_000,'Talk.WAV'));
+  assert.equal(response.headers.get('x-google-link'),'1');
+  assert.equal((await response.json()).size,300_000_000);
   const slides='google='+encodeURIComponent('https://docs.google.com/presentation/d/'+doc+'/edit')+'&download=1';
   response=await ask(slides,reply('application/vnd.openxmlformats-officedocument.presentationml.presentation',30_000_000,'Deck.pptx'));
   assert.equal(response.headers.get('x-google-link'),null);

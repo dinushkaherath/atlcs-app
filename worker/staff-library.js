@@ -376,7 +376,7 @@ async function operate(request,env,identity,id,ctx,tokens){
     const body=upload?{}:await payload(request,2200000);
     // A Google Drive file is copied here straight from Google. A large photo or video stays there and comes back as a link to make.
     if(!upload&&body.google!==undefined&&!identity.email)throw new RequestError('Sign in to import from Google Drive.',401);
-    const copied=upload||body.google===undefined?null:await googleCopy(body.google,maxFile);
+    const copied=upload||body.google===undefined?null:await googleCopy(body.google,maxFile,fetch,env);
     // A large photo or video stays in Google Drive and becomes a Library file that opens it from there.
     const reference=copied&&!(copied instanceof Blob)?{id:googleLink(copied.link)?.id,size:Number(copied.size)||0,type:copied.type}:null;
     if(reference&&!/^[A-Za-z0-9_-]{10,}$/.test(reference.id??''))return json({google_link:copied});

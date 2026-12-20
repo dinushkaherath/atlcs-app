@@ -25,9 +25,11 @@ export async function convertFile(name,bytes,{parent,signal,upload}){
     const parts=await tabbed.get(bytes)?.().catch(error=>{if(signal?.aborted)throw error;notes.push('its tabs could not be read separately, so they are in one tab');return null;});
     if(parts){
       const tabs=[];
+      let first=1;
       for(const part of parts){
         const word=await readWord(part.bytes);
-        const ids=await uploadPictures(word.pictures,baseName(name),{parent,signal,upload,notes});
+        const ids=await uploadPictures(word.pictures,baseName(name),{parent,signal,upload,notes,first});
+        first+=Math.min(word.pictures.size,40);
         tabs.push({id:Math.random().toString(36).slice(2,8)||'t',title:part.title||'Tab '+(tabs.length+1),text:blocksToMarkdown(word.blocks,ids)});
       }
       // Google answers every tab with the whole document when it does not export tabs one at a time.
@@ -53,11 +55,12 @@ export async function convertFile(name,bytes,{parent,signal,upload}){
   }
   throw new Error('Only Word, Excel, PowerPoint and CSV files can be converted.');
 }
-async function uploadPictures(pictures,stem,{parent,signal,upload,notes}){
+// `first` numbers the pictures on from an earlier tab, so pictures in different tabs never share a name.
+async function uploadPictures(pictures,stem,{parent,signal,upload,notes,first=1}){
   const ids=new Map();
-  let index=0;
+  let index=first-1;
   for(const [path,picture] of pictures){
-    if(++index>40){notes.push('only the first 40 pictures were imported');break;}
+    if(++index-first>=40){notes.push('only the first 40 pictures of each tab were imported');break;}
     try{
       const ext=picture.name.split('.').pop();
       const result=await upload(new File([picture.bytes],stem+' picture '+index+'.'+ext,{type:picture.type}),parent,signal);

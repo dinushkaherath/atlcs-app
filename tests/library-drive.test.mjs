@@ -189,3 +189,24 @@ test('files kept in Google Drive count neither in ACS storage nor against a pers
   assert.equal(storage.uploads,600);
   assert.ok(storage.used<1e9);
 }));
+
+test('a file Google will not hand out publicly is read as the connected Drive account', ()=>withDrive(async fixture=>{
+  const {googleImport}=await import('../worker/library-google.js');
+  const id='1AbCdEfGhIjKlMnOpQrStUvWxYz0123456';
+  const ask=fetcher=>googleImport(new Request('https://atlcs.app/api/staff/library?google='+encodeURIComponent('https://drive.google.com/file/d/'+id+'/view')+'&download=1'),{email:'staff@example.com'},fetcher,fixture.env);
+  const viaDrive=(url,init)=>String(url).startsWith('https://google.test')?globalThis.fetch(url,init):new Response('<html>',{headers:{'content-type':'text/html'}});
+  // Without a connection the import is refused as before.
+  await assert.rejects(ask(viaDrive),/Anyone with the link/);
+  await connect(fixture);
+  await globalThis.fetch('https://google.test/test/files',{method:'POST',body:JSON.stringify({id,name:'Hosts.MP4',type:'video/mp4',size:3000})});
+  let response=await ask(viaDrive);
+  // 3 KB is small enough to copy: the bytes come through the account.
+  assert.equal(response.headers.get('x-google-link'),null);
+  assert.equal(decodeURIComponent(response.headers.get('x-file-name')),'Hosts.MP4');
+  assert.equal((await response.arrayBuffer()).byteLength,3000);
+  // Google refusing the public download outright falls back the same way.
+  response=await ask((url,init)=>String(url).startsWith('https://google.test')?globalThis.fetch(url,init):new Response('no',{status:403}));
+  assert.equal((await response.arrayBuffer()).byteLength,3000);
+  // A file the account cannot open either is still refused.
+  await assert.rejects(googleImport(new Request('https://atlcs.app/api/staff/library?google='+encodeURIComponent('https://drive.google.com/file/d/1ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ/view')+'&download=1'),{email:'staff@example.com'},viaDrive,fixture.env),/Anyone with the link/);
+}));
