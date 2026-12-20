@@ -4,6 +4,7 @@ import {jsonRequest} from './forms.js';
 import {modal} from './staff-ui.js';
 
 const roleNames={viewer:'Viewer',commenter:'Commenter',editor:'Editor'};
+const roleWords={commenter:'comment',editor:'edit'};
 const roleNotes={viewer:'Can open and download',commenter:'Can also comment',editor:'Can also change, move and share'};
 const staffNames={editor:'Staff can edit',commenter:'Staff can comment',viewer:'Staff can view',none:'Restricted · only people added'};
 const linkNames={'':'Off',accounts:'Signed-in ACS accounts with the link',public:'Anyone with the link'};
@@ -54,8 +55,8 @@ export function openShareDialog(host,row,{changed,signal}={}){
     const link=info.link,on=Boolean(link.access);
     linkSlot.innerHTML=`<label class="field">Link<select data-link-access ${info.can_share?'':'disabled'}>
       ${Object.entries(linkNames).map(([key,label])=>`<option value="${key}" ${(link.access??'')===key?'selected':''}>${label}</option>`).join('')}</select></label>
-      ${on?`<label class="field">People with the link can<select data-link-role ${info.can_share?'':'disabled'}>${roleOptions(link.role,{exclude:link.access==='public'?['editor']:[]})}</select></label>
-      ${link.access==='public'?'<small class="muted">Visitors who are not signed in can only view.</small>':''}
+      ${on?`<label class="field">People with the link can<select data-link-role ${info.can_share?'':'disabled'}>${roleOptions(link.role)}</select></label>
+      ${link.access==='public'?'<small class="muted">Visitors who are not signed in can only view'+(link.role==='viewer'?'.':'; they sign in to '+roleWords[link.role]+'.')+'</small>':''}
       ${link.token?`<div class="staff-row"><button type="button" class="button primary" data-copy-link>${icon('copy')} Copy link</button>
         <button type="button" class="button outline" data-reset-link>${icon('refresh')} Reset link</button></div>`:''}`:''}
       <div class="staff-row"><button type="button" class="button outline" data-app-link>${icon('message')} Send in a chat</button></div>`;
@@ -114,7 +115,7 @@ export function openShareDialog(host,row,{changed,signal}={}){
       return send({people:[{user_id:user,role:target.value||null}]},target.value?'Access changed':'Access removed');
     }
     if(target.matches('[data-staff-access]'))return send({staff_access:target.value},'Staff access changed');
-    if(target.matches('[data-link-access]'))return send({link:{access:target.value||null,role:info.link.role==='editor'&&target.value==='public'?'viewer':info.link.role}},
+    if(target.matches('[data-link-access]'))return send({link:{access:target.value||null,role:info.link.role}},
       target.value?'Link turned on':'Link turned off');
     if(target.matches('[data-link-role]'))return send({link:{access:info.link.access,role:target.value}},'Link access changed');
   });

@@ -29,6 +29,7 @@ def run(engine):
         except OSError: time.sleep(.1)
       grace,daniel=member(dbp,'Grace Kim'),member(dbp,'Daniel Reyes')
       sam,sam_id=outsider(dbp,'Sam Visitor')
+      pat,_=outsider(dbp,'Pat Newcomer')
       with sqlite3.connect(dbp) as db:
         users=[db.execute('select user_id from profiles where name=?',(n,)).fetchone()[0] for n in('Grace Kim','Daniel Reyes')]
         ids=seed(db,users)
@@ -93,6 +94,28 @@ def run(engine):
         ed=v.locator('dialog.native-editor[open]');expect(ed.get_by_role('status').first).to_have_text('View only',timeout=20000)
         expect(v.get_by_role('button',name='Sign up')).to_have_count(0);v.screenshot(path=OUT/'visitor-file.png')
         v.keyboard.press('Escape');expect(row(v,'Weekly coordination agenda')).to_be_visible();v.context.close()
+        # A public link that lets people edit: visitors who are not signed in view and are asked to sign in; signed-in accounts edit,
+        # in folders and files below the shared folder too.
+        g=page(1200,grace);g.goto(base+'/#team/coord/library');row(g,'Campus outreach').wait_for(timeout=20000)
+        row(g,'Campus outreach').get_by_role('button',name='Actions').click();g.get_by_role('menuitem',name='Share…').click()
+        d=g.get_by_role('dialog',name='Share “Campus outreach”');d.locator('[data-link-access]').select_option('public')
+        expect(d.get_by_role('status')).to_contain_text('Link turned on');d.locator('[data-link-role]').select_option('editor');expect(d).to_contain_text('they sign in to edit')
+        g.wait_for_timeout(500);token=g.evaluate('id=>fetch("/api/staff/library/"+id+"?sharing=1").then(r=>r.json()).then(r=>r.link)',ids['Campus outreach'])
+        assert token['role']=='editor',token;token=token['token']
+        g.evaluate('''([doc,folder])=>fetch("/api/staff/library",{method:"PUT",headers:{"content-type":"application/json"},
+          body:JSON.stringify({action:"move",ids:[doc],parent:folder})}).then(r=>{if(!r.ok)throw new Error(r.status)})''',[ids['Van quotes'],ids['Campus outreach']])
+        g.context.close()
+        v=page(390);v.goto(base+'/#files/s/'+token);expect(v.get_by_role('link',name='Sign in to edit')).to_be_visible(timeout=20000)
+        expect(row(v,'Van quotes')).to_be_visible();v.screenshot(path=OUT/'visitor-sign-in-to-edit.png');v.context.close()
+        # Pat has nothing shared yet, so More has no Shared files; after opening the link, it does, and Pat can edit inside the folder.
+        m=page(390,pat);m.goto(base+'/#more');m.get_by_role('heading',name='More').wait_for(timeout=20000);m.wait_for_timeout(1500)
+        expect(m.get_by_role('link',name='Shared files')).to_have_count(0)
+        m.goto(base+'/#files/s/'+token);row(m,'Van quotes').get_by_role('link').click()
+        ed=m.locator('dialog.native-editor[open]');ed.wait_for(timeout=20000);m.wait_for_timeout(1500)
+        expect(ed.get_by_text('View only')).to_have_count(0);expect(ed.get_by_label('File name')).to_be_visible()
+        m.screenshot(path=OUT/'member-link-edit.png');m.keyboard.press('Escape')
+        m.goto(base+'/#more');link=m.locator('a[href="#files"]').filter(has_text='Shared files');expect(link).to_be_visible(timeout=20000)
+        m.screenshot(path=OUT/'more-shared-files.png');link.click();expect(row(m,'Campus outreach')).to_be_visible(timeout=20000);m.context.close()
     finally: p.terminate();p.wait(5)
 for engine in engines:
     run(engine);assert not errors,errors;print(engine,'Library sharing passed',flush=True)

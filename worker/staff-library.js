@@ -79,6 +79,14 @@ const driveSettingsRow=db=>db.prepare(`SELECT refresh_cipher IS NOT NULL AS conn
   FROM library_drive WHERE id=1`).bind(maxFile,maxFile).first();
 export async function staffLibrary(request,env,identity,id,ctx){
   const url=new URL(request.url),tokens=linkTokens(request),staff=isStaff(identity);
+  // More asks whether a signed-in account outside staff has anything shared with it, by name or through a link this browser opened.
+  if(!id&&request.method==='GET'&&url.searchParams.has('any')){
+    if(!identity.email)throw new RequestError('Sign in to use ACS.',401);
+    const any=staff||Boolean(await env.DB.prepare(`SELECT 1 FROM library_shares s JOIN staff_library l ON l.id=s.item_id WHERE s.user_id=? AND l.trashed_at IS NULL
+      UNION ALL SELECT 1 FROM staff_library WHERE link_token IN (SELECT value FROM json_each(?)) AND link_access IS NOT NULL AND trashed_at IS NULL LIMIT 1`)
+      .bind(identity.userId,JSON.stringify(tokens)).first());
+    return json({any});
+  }
   // Staff see the Library. Anyone else sees only what is shared with them by name or opened through a link.
   if(!staff&&!tokens.length&&!(identity.email&&await env.DB.prepare('SELECT 1 FROM library_shares WHERE user_id=? LIMIT 1').bind(identity.userId).first()))
     throw new RequestError(identity.email?'Nothing in the Team Library is shared with you.':'Sign in to use ACS.',identity.email?403:401);
@@ -186,7 +194,6 @@ async function shareItem(env,identity,id,ctx,body,tokens){
   if(body.link!==undefined){
     const {access:audience=null,role='viewer',reset=false}=body.link??{};
     if(![null,'accounts','public'].includes(audience)||!shareRoles.includes(role))throw new RequestError('Choose who the link opens for and what they can do.');
-    if(audience==='public'&&role==='editor')throw new RequestError('A link for anyone can let people view or comment, not edit.');
     const token=audience&&(reset||!item.link_token)?newLinkToken():reset?null:item.link_token;
     statements.push(db.prepare('UPDATE staff_library SET link_access=?,link_role=?,link_token=? WHERE id=?').bind(audience,audience?role:null,token,id));
     changes.push('link:'+(audience?audience+'/'+role:'off')+(reset?'/reset':''));
@@ -301,7 +308,9 @@ async function operate(request,env,identity,id,ctx,tokens){
       return out;
     };
     const linked=params.get('link');
-    const extra=linked?{linked:(await query('SELECT id FROM staff_library WHERE link_token=? AND link_access IS NOT NULL AND trashed_at IS NULL',linked).first())?.id??null}:{};
+    const opened=linked?await query('SELECT id,link_access,link_role FROM staff_library WHERE link_token=? AND link_access IS NOT NULL AND trashed_at IS NULL',linked).first():null;
+    // A visitor who is not signed in can only view; say what signing in would allow.
+    const extra=linked?{linked:opened?.id??null,...(!identity.email&&opened&&opened.link_role!=='viewer'?{signInTo:opened.link_role}:{})}:{};
     if(linked&&!extra.linked)throw new RequestError('This link was turned off or reset. Ask for a new one.',404);
     if(linked&&!roles.get(extra.linked)?.role)throw new RequestError(identity.email?'This link is limited to signed-in ACS accounts that have access.':'Sign in to open this link.',identity.email?403:401);
     if(params.has('items')||!staff)return listAnswer({items:shape((await items).results),maxFile,maxLarge,...extra},params.get('known'));

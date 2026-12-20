@@ -37,6 +37,9 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
   if(sharedMode&&detail?.startsWith('s/')){
     const linked=await api(path+'?items=1&link='+encodeURIComponent(detail.slice(2)),listen);
     if(!active())return;
+    // Visitors who are not signed in only view; the link may let them edit or comment once they sign in.
+    const signIn=document.querySelector('[data-sign-in]');
+    if(signIn&&linked.signInTo)signIn.textContent=linked.signInTo==='editor'?'Sign in to edit':'Sign in to comment';
     memory={user:me.user,mode:root,data:{maxFile:25_000_000,...linked}};
     location.replace(href(linked.linked));
     return;

@@ -46,11 +46,11 @@ export function resolveRoles(rows,shares,identity,tokens=[]){
     const inheritedStaff=above?.staff??'editor';
     const staffAccess=row.staff_access??inheritedStaff;
     const explicit=higher(granted.get(id),above?.explicit);
-    // A public link opens for anyone. Guests can only view, even if the link allows more.
+    // A public link opens for anyone. Visitors who are not signed in can only view, whatever the link allows;
+    // signed-in accounts get the link's role, editing included. A folder's link covers everything inside it.
     let link=above?.link??null;
     if(row.link_token&&links.has(row.link_token)&&(row.link_access==='public'||row.link_access==='accounts'&&signedIn)){
-      const allowed=signedIn?row.link_role:'viewer';
-      link=higher(link,row.link_access==='public'&&allowed==='editor'?'commenter':allowed);
+      link=higher(link,signedIn?row.link_role:'viewer');
     }
     const owner=Boolean(identity.admin||(user&&row.creator===user)||above?.owner);
     let role=owner?'owner':null;

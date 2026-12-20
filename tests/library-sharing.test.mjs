@@ -21,7 +21,7 @@ test('roles inherit down folders and the strongest grant wins', ()=>{
   assert.equal(admin.get('d').role,'owner');
 });
 
-test('links: guests only view, public links cannot edit, accounts links need sign-in', ()=>{
+test('links: guests only view, signed-in accounts get the link role inside folders, accounts links need sign-in', ()=>{
   const rows=[{id:'f',parent:null,creator:'x',link_token:'T',link_access:'public',link_role:'commenter'},{id:'g',parent:'f',creator:'x'},
     {id:'h',parent:null,creator:'x',link_token:'U',link_access:'accounts',link_role:'editor'}];
   const guest=resolveRoles(rows,[],{userId:'guest'},['T','U']);
@@ -32,6 +32,10 @@ test('links: guests only view, public links cannot edit, accounts links need sig
   assert.equal(member.get('g').role,'commenter');
   assert.equal(member.get('h').role,'editor');
   assert.equal(resolveRoles(rows,[],{userId:'m',email:'m@x',roles:[]},[]).get('f').role,null);
+  // A public link may let signed-in accounts edit, through every level below the folder; visitors still only view.
+  const editing=[{id:'f',parent:null,creator:'x',link_token:'T',link_access:'public',link_role:'editor'},{id:'g',parent:'f',creator:'x'},{id:'k',parent:'g',creator:'x'}];
+  assert.equal(resolveRoles(editing,[],{userId:'m',email:'m@x',roles:[]},['T']).get('k').role,'editor');
+  assert.equal(resolveRoles(editing,[],{userId:'guest'},['T']).get('k').role,'viewer');
 });
 
 test('restricting a folder hides it from other staff but keeps it for its owner and people added by name', async()=>{
@@ -133,8 +137,30 @@ test('a public link opens a folder for visitors who are not signed in, read only
   await expect(library('staff',folder.id,'PUT',{action:'share',link:{access:'public',role:'viewer',reset:true}}));
   assert.equal((await library(null,'?items=1&link='+token)).status,404);
   assert.equal((await library(null,file.id,'GET',undefined,{cookie})).status,404);
-  // Public links cannot edit.
-  assert.equal((await library('staff',folder.id,'PUT',{action:'share',link:{access:'public',role:'editor'}})).status,400);
+  // A public link can let signed-in accounts edit; visitors who are not signed in still only view and are told to sign in.
+  const editLink=(await expect(library('staff',folder.id,'PUT',{action:'share',link:{access:'public',role:'editor'}}))).link;
+  assert.equal(editLink.role,'editor');
+  const guest=await expect(library(null,'?items=1&link='+editLink.token));
+  assert.equal(guest.signInTo,'editor');
+  assert.ok(guest.items.every(row=>row.role==='viewer'));
+  const member=await expect(library('member','?items=1&link='+editLink.token));
+  assert.equal(member.signInTo,undefined);
+  assert.equal(member.items.find(row=>row.id===form.id).role,'editor');
+  await expect(library('member',file.id+'?link='+editLink.token,'PUT',{action:'rename',name:'flyer2.txt'}));
+});
+
+test('More asks whether anything is shared with a signed-in account', async()=>{
+  const {library,accounts}=libraryFixture();
+  assert.equal((await expect(library('member','?any=1'))).any,false);
+  assert.equal((await expect(library('staff','?any=1'))).any,true);
+  assert.equal((await library(null,'?any=1')).status,401);
+  const doc=await expect(library('staff','','POST',{name:'Notes',kind:'document'}));
+  await expect(library('staff',doc.id,'PUT',{action:'share',people:[{user_id:accounts.member.id,role:'commenter'}]}));
+  assert.equal((await expect(library('member','?any=1'))).any,true);
+  const other=await expect(library('staff','','POST',{name:'Linked',kind:'document'}));
+  const {link}=await expect(library('staff',other.id,'PUT',{action:'share',link:{access:'accounts',role:'viewer'}}));
+  assert.equal((await expect(library('outsider','?any=1'))).any,false);
+  assert.equal((await expect(library('outsider','?any=1&link='+link.token))).any,true);
 });
 
 test('an accounts-only link asks visitors to sign in and can let members edit', async()=>{

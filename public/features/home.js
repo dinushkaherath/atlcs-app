@@ -1,5 +1,5 @@
 import {canonicalGlimmerRoute} from '../item-links.js';
-import {adminEditLink,esc,heading,linkButton,row} from '../ui.js';
+import {adminEditLink,esc,heading,initialProfile,linkButton,row} from '../ui.js';
 import {stack,section,block} from './components.js';
 import {dashboard,homeEvents,homeScripture,wireDashboard} from './dashboard.js';
 import {api} from '../api.js';
@@ -120,7 +120,7 @@ function sessionLookup(path){
 }
 
 export async function renderMore(view){
-  view.innerHTML=heading('More')+'<p class="muted ux-connection-status" data-connection-status hidden></p>'+row({title:'My Library',href:'#library',copy:'Favorites, bookmarks and downloads',glyph:'heart'})+pinSection()+stack('<div class="stack" data-more-links></div><p class="muted" role="status">Loading resources…</p>')+legalLinks;
+  view.innerHTML=heading('More')+'<p class="muted ux-connection-status" data-connection-status hidden></p>'+row({title:'My Library',href:'#library',copy:'Favorites, bookmarks and downloads',glyph:'heart'})+'<div data-shared-files></div>'+pinSection()+stack('<div class="stack" data-more-links></div><p class="muted" role="status">Loading resources…</p>')+legalLinks;
   const links=view.querySelector('[data-more-links]'),status=view.querySelector('[role=status]');
   let data;
   function render(){
@@ -132,6 +132,11 @@ export async function renderMore(view){
     }).join('')+'</div></section>').join('');
   }
   if(globalThis.window)connectionStatus(view);
+  // Accounts outside staff reach Team Library files shared with them (by name, or through a link opened here) from More.
+  if(initialProfile?.email&&!initialProfile.staff)api('staff/library?any=1').then(({any})=>{
+    const slot=view.querySelector('[data-shared-files]');
+    if(any&&slot&&!view.hidden)slot.outerHTML=row({title:'Shared files',href:'#files',copy:'Files and folders people shared with you',glyph:'folder'});
+  }).catch(()=>{});
   wirePins(view,()=>{
     if(data){
       // Keep app-managed and sandbox links mounted; refresh just pin controls.
