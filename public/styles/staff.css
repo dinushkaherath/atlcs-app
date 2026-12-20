@@ -1482,3 +1482,13 @@ button.schedule-row:hover{background:var(--surface-muted)}
 .library-chart .staff-row{flex-wrap:wrap;gap:.6rem;align-items:end}
 .library-charts{max-height:70vh;overflow:auto}
 .library-chart-card{border:1px solid var(--line);border-radius:10px;padding:.6rem;display:grid;gap:.5rem}
+/* Find inside a Library file */
+.studio-find{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;padding:.4rem .75rem;border-bottom:1px solid var(--line);background:var(--panel)}
+.studio-find[hidden]{display:none}
+.studio-find input{flex:1 1 9rem;min-width:7rem;max-width:18rem;min-height:36px;padding:0 .6rem;border:1px solid var(--line);border-radius:.5rem;background:var(--bg);color:var(--ink);font:inherit}
+.studio-find-count{min-width:3.5rem;font-size:.82rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.studio-find .button{min-height:36px;padding:0 .7rem}
+.find-match{background:rgb(255 214 10 / .45);border-radius:2px;color:inherit}
+.find-current{background:rgb(255 140 0 / .75);color:#111}
+.slide-fields .find-hit{outline:3px solid rgb(255 140 0 / .8);outline-offset:1px}
+@media (max-width:600px){.studio-find [data-find-query]{max-width:none}.studio-find [data-find-with]{max-width:none;flex:1 1 6rem;min-width:6rem}}

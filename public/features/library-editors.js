@@ -154,7 +154,7 @@ function asset(line){
 // A pasted or dropped picture becomes a Library file next to the document.
 // Google Docs pictures cannot be read from the browser, so the Worker fetches those.
 const pictureKinds={'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp'};
-async function copyPicture(src,parent,signal){
+async function copyPicture(src,parent,signal,owner){
   let blob=null;
   if(/^(?:blob|data):/.test(src))blob=await (await fetch(src)).blob();
   else if(/^https?:/i.test(src)){
@@ -165,7 +165,7 @@ async function copyPicture(src,parent,signal){
   }
   if(!blob){
     if(!/^https:\/\/[^/?#]*\.googleusercontent\.com\//i.test(src))throw new Error('This picture cannot be copied.');
-    const result=await api('staff/library',{...jsonRequest('POST',{picture:src,parent}),signal});
+    const result=await api('staff/library',{...jsonRequest('POST',{picture:src,parent,attach:owner}),signal});
     return {id:result.id,name:'Pasted picture'};
   }
   if(!pictureKinds[blob.type])throw new Error('Use a JPEG, PNG, GIF or WebP picture.');
@@ -178,6 +178,7 @@ async function copyPicture(src,parent,signal){
   const upload=new FormData();
   upload.set('file',blob,'Pasted picture '+crypto.randomUUID().slice(0,8)+'.'+pictureKinds[blob.type]);
   if(parent)upload.set('parent',parent);
+  if(owner)upload.set('attach',owner);
   const result=await api('staff/library',{method:'POST',body:upload,signal});
   return {id:result.id,name:'Pasted picture'};
 }
@@ -250,6 +251,7 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
     <small role="status" aria-live="polite">${editable?'Saved automatically':esc(row.versionLabel||'View only')}</small></div></div>
     ${editable?tool('save','Save now','data-save hidden'):''}
     <div data-peers></div>
+    ${['document','presentation','text','spreadsheet'].includes(kind)?iconButton('search','Find in file (⌘F)',{attributes:'data-find-open'}):''}
     ${row.version?'':`<button type="button" class="button outline studio-comments" data-comments aria-pressed="false" title="Comments">${icon('message')}<span>Comments</span><b class="studio-count" hidden></b></button>`}
     ${manage?`<button type="button" class="button outline studio-share" data-file="share">${icon('share')}<span>Share</span></button>`:''}
     <details class="studio-download"><summary aria-label="File menu" title="File menu"><span>File</span>${icon('chevron-down')}</summary>
@@ -354,7 +356,8 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
         if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'){
           event.preventDefault();find('[data-save]')?.click();
         }
-      });
+        if((event.metaKey||event.ctrlKey)&&!event.shiftKey&&event.key.toLowerCase()==='f'){event.preventDefault();event.stopPropagation();openFind();}
+      },{capture:true});
     },failed);
     const page=find('[data-rich]');
     if(page&&page.matches('.plain-page'))loadEngine('plain').then(engine=>{
@@ -392,7 +395,7 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
         }
         for(const control of bar.querySelectorAll('[data-table-tool]'))control.hidden=!active.table;
         for(const control of bar.querySelectorAll('[data-picture-tool]'))control.hidden=!now.picture;
-      },{paged:kind==='document'&&view.pages,moved:()=>presence?.(),copy:src=>copyPicture(src,row.parent,signal),page:content.page});
+      },{paged:kind==='document'&&view.pages,moved:()=>presence?.(),copy:src=>copyPicture(src,row.parent,signal,row.id),page:content.page});
       rich.mark(file.revision);
       presence?.();
     }).catch(failed);
@@ -959,10 +962,104 @@ export async function openEditor(host,row,signal,refresh,manage,{loaded,ready}={
   dialog.addEventListener('click',event=>{
     if(!event.target.closest('summary'))menu.open=false;
   });
+  // Find inside the file. Documents and slides use this bar; text files open their own (CodeMirror), spreadsheets Univer's.
+  const findBar=document.createElement('div');
+  findBar.className='studio-find';findBar.hidden=true;findBar.setAttribute('role','search');
+  findBar.innerHTML=`<input type="search" data-find-query aria-label="Find in this file" placeholder="Find in ${{presentation:'slides',spreadsheet:'sheets'}[kind]??'document'}" autocomplete="off" enterkeyhint="search">
+    <span class="studio-find-count" aria-live="polite"></span>
+    <button type="button" class="icon-button compact-action" data-find="previous" title="Previous match (Shift+Enter)" aria-label="Previous match">${icon('chevron-up')}</button>
+    <button type="button" class="icon-button compact-action" data-find="next" title="Next match (Enter)" aria-label="Next match">${icon('chevron-down')}</button>
+    <button type="button" class="icon-button compact-action" data-find="close" title="Close (Esc)" aria-label="Close find">${icon('x')}</button>
+    ${editable?`<input data-find-with aria-label="Replace matches with" placeholder="Replace with" autocomplete="off">
+    <button type="button" class="button outline" data-find="replace">Replace</button><button type="button" class="button outline" data-find="all">Replace all</button>`:''}`;
+  bar.after(findBar);
+  const findQuery=findBar.querySelector('[data-find-query]'),findCount=findBar.querySelector('.studio-find-count');
+  let slidesFind=null,findTimer,lastFind=null;
+  // Slides: matches in titles, text, text boxes and speaker notes, in slide order.
+  function slideFinder(){
+    let query='',matches=[],at=-1;
+    const fields=slide=>[['title',slide.title??''],['body',slide.body??''],...(slide.boxes??[]).map((box,b)=>box.type==='text'?['box:'+b,box.text??'']:null).filter(Boolean),['notes',slide.notes??'']];
+    const textOf=m=>fields(content.slides[m.slide]).find(([field])=>field===m.field)?.[1]??'';
+    const collect=()=>{
+      matches=[];
+      const needle=query.toLowerCase();
+      if(!needle)return;
+      content.slides.forEach((slide,s)=>{for(const [field,text] of fields(slide)){
+        const hay=text.toLowerCase();
+        for(let i=hay.indexOf(needle);i>=0&&matches.length<2000;i=hay.indexOf(needle,i+needle.length))matches.push({slide:s,field,from:i,to:i+needle.length});
+      }});
+    };
+    const report=()=>({count:matches.length,index:at,slide:matches[at]?.slide});
+    const show=()=>{
+      const m=matches[at];
+      if(!m)return;
+      if(index!==m.slide){index=m.slide;render();}
+      const field=m.field.startsWith('box:')?find('[data-box="'+m.field.slice(4)+'"] [data-field=text]'):find('[data-field="'+m.field+'"]');
+      dialog.querySelectorAll('.find-hit').forEach(each=>each.classList.remove('find-hit'));
+      if(field){field.classList.add('find-hit');field.scrollIntoView({block:'nearest'});field.setSelectionRange?.(m.from,m.to);}
+    };
+    const go=i=>{if(!matches.length)return report();at=(i+matches.length)%matches.length;show();return report();};
+    const put=(m,text)=>{
+      const value=textOf(m),slide=content.slides[m.slide],next=value.slice(0,m.from)+text+value.slice(m.to);
+      if(m.field.startsWith('box:'))slide.boxes[+m.field.slice(4)].text=next;else slide[m.field]=next;
+    };
+    return {
+      find(value){query=value;collect();at=Math.max(0,matches.findIndex(m=>m.slide>=index));return matches.length?go(at):report();},
+      next:()=>go(at+1),previous:()=>go(at-1),
+      replace(text){const m=matches[at];if(!m)return report();put(m,text);changed();render();collect();return go(Math.min(at,matches.length-1));},
+      replaceAll(text){const count=matches.length;for(const m of [...matches].reverse())put(m,text);if(count){changed();render();}collect();at=-1;return {...report(),replaced:count};},
+      clear(){query='';matches=[];at=-1;dialog.querySelectorAll('.find-hit').forEach(each=>each.classList.remove('find-hit'));}
+    };
+  }
+  const finding=()=>kind==='presentation'?(slidesFind??=slideFinder()):kind==='spreadsheet'?book?.finder:rich?.finder;
+  const showCount=(result,done)=>{
+    findCount.textContent=!findQuery.value?'':done!=null?done+' replaced':!result?.count?'No matches':
+      (result.index+1)+' of '+result.count+(kind==='presentation'&&result.slide!=null?' · slide '+(result.slide+1):result.cell?' · '+result.cell:'');
+  };
+  const runFind=()=>{clearTimeout(findTimer);const target=finding();if(!target)return;lastFind=findQuery.value;showCount(target.find(lastFind));};
+  function openFind(){
+    // A text file's own editor has its search panel; its Markdown preview uses this bar like a document.
+    if(kind==='text'&&!rich?.finder){rich?.command?.('find');return;}
+    if(!['document','presentation','text','spreadsheet'].includes(kind))return;
+    findBar.hidden=false;
+    const picked=kind!=='presentation'?getSelection()?.toString()??'':'';
+    if(picked&&picked.length<100&&!picked.includes('\n'))findQuery.value=picked;
+    findQuery.focus();findQuery.select();
+    if(findQuery.value)runFind();
+  }
+  function closeFind(){
+    findBar.hidden=true;finding()?.clear();findCount.textContent='';lastFind=null;
+    (find('[data-rich] [contenteditable]')??find('[data-find-open]'))?.focus();
+  }
+  find('[data-find-open]')?.addEventListener('click',()=>findBar.hidden?openFind():closeFind());
+  findQuery.addEventListener('input',()=>{clearTimeout(findTimer);findTimer=setTimeout(runFind,150);});
+  findBar.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeFind();return;}
+    if(event.key==='Enter'&&event.target===findQuery){
+      event.preventDefault();clearTimeout(findTimer);
+      const target=finding();if(!target)return;
+      // Typing that has not been searched yet is searched first, so Enter never acts on an older search.
+      if(findQuery.value!==lastFind)runFind();else showCount(event.shiftKey?target.previous():target.next());
+    }
+    if(event.key==='Enter'&&event.target.matches('[data-find-with]')){event.preventDefault();findBar.querySelector('[data-find=replace]').click();}
+  });
+  findBar.addEventListener('click',event=>{
+    const action=event.target.closest('[data-find]')?.dataset.find,target=finding();
+    if(!action)return;
+    if(action==='close'){closeFind();return;}
+    if(!target)return;
+    if(findQuery.value!==lastFind){runFind();if(action==='next'||action==='previous')return;}
+    const text=findBar.querySelector('[data-find-with]')?.value??'';
+    if(action==='next')showCount(target.next());
+    else if(action==='previous')showCount(target.previous());
+    else if(action==='replace')showCount(target.replace(text));
+    else if(action==='all'){const result=target.replaceAll(text);showCount(result,result.replaced);}
+  });
   dialog.addEventListener('keydown',event=>{
     const key=event.key;
     if(key==='Escape'&&menu.open){event.preventDefault();menu.open=false;menu.querySelector('summary').focus();return;}
     if((event.ctrlKey||event.metaKey)&&key.toLowerCase()==='s'){event.preventDefault();find('[data-save]')?.click();}
+    if((event.ctrlKey||event.metaKey)&&!event.shiftKey&&key.toLowerCase()==='f'&&['document','presentation','spreadsheet'].includes(kind)){event.preventDefault();openFind();}
     if(mode==='present'&&['ArrowLeft','ArrowRight'].includes(key)){
       event.preventDefault();find(key==='ArrowLeft'?'[data-command=prev]':'[data-command=next]').click();
     }

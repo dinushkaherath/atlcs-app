@@ -1422,6 +1422,13 @@
       "when": 1796120001100,
       "tag": "0204_library_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 203,
+      "version": "6",
+      "when": 1796120001200,
+      "tag": "0205_library_attached",
+      "breakpoints": true
     }
   ]
 }

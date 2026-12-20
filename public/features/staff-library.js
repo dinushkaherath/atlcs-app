@@ -309,13 +309,15 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     // In trash, what went there inside a folder is shown by its folder.
     rows=items.filter(row=>(hear||(trash?row.trashed_at&&byId.get(row.parent)?.trashed_at!==row.trashed_at:recent?row.bytes!==null&&reachable(row):starredView?row.starred&&!row.trashed_at:mineView?row.mine&&!row.trashed_at&&(!row.parent||!byId.get(row.parent)?.mine):sharedView?(row.shared_with_me||row.shared_root)&&!row.trashed_at:
       searching?reachable(row):crumbs&&!row.trashed_at&&row.parent===parent&&!(!parent&&!sharedMode&&row.shared_root)))&&
+      // A document's own pictures are found by search but left out of lists; they open inside the document.
+      (hear||searching||!row.attached)&&
       (row.name.toLowerCase().includes(query)||Boolean(inside?.has(row.id))||(row.labels??[]).some(label=>label.toLowerCase().includes(query)))&&(!type||typeOf(row)===type));
     // Use the whole inventory so search never changes a folder's size. Worked out once per list, not per keystroke.
     if(sizesFor!==items){
       sizesFor=items;folderTotals=new Map();folderContents=new Map();
       for(const file of items){
         if(file.trashed_at||!file.parent)continue;
-        folderContents.set(file.parent,(folderContents.get(file.parent)||0)+1);
+        if(!file.attached)folderContents.set(file.parent,(folderContents.get(file.parent)||0)+1);
         if(file.bytes!==null)for(const folder of ancestry(file.parent)||[])folderTotals.set(folder.id,(folderTotals.get(folder.id)||0)+file.bytes);
       }
     }
@@ -876,7 +878,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
         if(signal.aborted)break;
         progress('Updating '+(index+1)+' of '+rows.length+' · '+row.name);
         try{
-          const entry=await googleSource(row.source,row.kind,row.name,{parent:row.parent,signal,upload:(file,folder)=>pictureFor(file,folder,signal)});
+          const entry=await googleSource(row.source,row.kind,row.name,{parent:row.parent,signal,upload:(file,folder)=>pictureFor(file,folder,signal,row.id)});
           const save=revision=>api(path+'/'+row.id,{...jsonRequest('PATCH',{revision,content:entry.content,refresh:true}),signal});
           // Someone saved it since the list loaded: save over the latest revision, which version history keeps.
           await save(row.revision).catch(async error=>{
@@ -893,7 +895,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     });
   }
   // A picture already beside the file with the same name and size is used again rather than copied a second time.
-  async function pictureFor(file,folder,signal){
+  async function pictureFor(file,folder,signal,owner){
     const same=usedNames(folder,null,true).find(row=>row.name.toLowerCase()===file.name.toLowerCase()&&row.bytes===file.size);
     if(same)return {id:same.id};
     const taken=usedNames(folder,null);
@@ -901,6 +903,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       const body=new FormData();
       body.set('file',new File([file],freeName(file.name,taken),{type:file.type}));
       if(folder)body.set('parent',folder);
+      if(owner)body.set('attach',owner);
       try{return await api(path,{method:'POST',body,signal});}
       catch(error){if(error.status!==409||attempt>4)throw error;taken.push(body.get('file').name);}
     }
@@ -1209,6 +1212,8 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       for(const kind of ['document','text','presentation','form','spreadsheet'])
         if(active()&&data.items.some(row=>typeOf(row)===kind&&!row.trashed_at))await warmEditor(kind);
     }catch{/* Opening a file loads what it needs. */}
+    // Then read a few PDFs nobody has read yet, so searching inside files finds their words.
+    try{if(active()&&!document.hidden)await (await import('./library-pdf-text.js')).indexWaitingPdfs(()=>active()&&!document.hidden);}catch{}
   },1500);
   listen.signal.addEventListener('abort',()=>{clearTimeout(idle);clearTimeout(hover);},{once:true});
   let source,checking=false,queued=false,stale=false,delayed,inventory=false,lastRun=0;

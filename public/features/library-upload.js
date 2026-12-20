@@ -11,6 +11,8 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // `source` is the Google link the file was imported from, kept with it.
 export async function uploadFile(file,{source=null,...options}){
   const result=await sendFile(file,{...options,source});
+  // A PDF's words are read here, since the Worker cannot, so search finds what is inside it.
+  if(result?.id&&/\.pdf$/i.test(options.name??file.name))import('./library-pdf-text.js').then(m=>m.indexUploadedPdf(file,result.id)).catch(()=>{});
   // A file sent in parts is made at the end, so its source is recorded after it.
   if(source&&file.size>options.maxFile&&result?.id)
     await api(path+'/'+result.id,jsonRequest('PUT',{action:'source',link:source})).catch(()=>{});

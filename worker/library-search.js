@@ -1,3 +1,4 @@
+import {RequestError} from './common.js';
 import {readContent} from './library-editors.js';
 import {json} from './http.js';
 import {readWord,readWorkbook,readPresentation,blocksToMarkdown} from '../public/office-import.js';
@@ -38,15 +39,43 @@ export async function fileText(env,row){
   const text=new TextDecoder().decode(bytes.subarray(0,2_000_000));
   return /\.html?$/i.test(row.name)?text.replace(/<(script|style)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' '):text;
 }
+// Pictures a document or presentation holds, beside it, with the names the Library gives the pictures it makes for one:
+// imported ("<name> picture 3.png"), pasted ("Pasted picture 1a2b3c4d.png") or added with Insert photo ("photo-1a2b3c4d.jpg").
+// They are marked as its own, which hides them from folder lists. A photo chosen from the Library keeps its own name and stays listed.
+const madeFor=(picture,owner)=>{
+  const stem=owner.replace(/\.[^.]*$/,'').toLowerCase(),name=picture.toLowerCase();
+  return name.startsWith(stem+' picture ')||/^pasted picture [0-9a-f]{8}\.\w+$/.test(name)||/-[0-9a-f]{8}\.jpg$/.test(name);
+};
+export async function markPictures(env,row,content){
+  if(!['document','presentation'].includes(row.kind)||!content)return;
+  const ids=[...new Set([...JSON.stringify(content).matchAll(/(?:acs:|staff\/library\/)([a-f0-9-]{36})/g)].map(match=>match[1]))].filter(each=>each!==row.id).slice(0,500);
+  if(!ids.length)return;
+  const {results}=await env.DB.prepare(`SELECT id,name FROM staff_library WHERE id IN (SELECT value FROM json_each(?)) AND kind IS NULL AND bytes IS NOT NULL
+    AND attached_to IS NULL AND trashed_at IS NULL AND ifnull(parent,'')=ifnull((SELECT parent FROM staff_library WHERE id=?),'')`).bind(JSON.stringify(ids),row.id).all();
+  const mine=results.filter(picture=>madeFor(picture.name,row.name)).map(picture=>picture.id);
+  if(mine.length)await env.DB.prepare(`UPDATE staff_library SET attached_to=? WHERE id IN (SELECT value FROM json_each(?)) AND attached_to IS NULL`).bind(row.id,JSON.stringify(mine)).run();
+}
 export async function indexItem(env,id){
   const row=await env.DB.prepare(`SELECT id,name,kind,format,content,object_key,revision,bytes FROM staff_library WHERE id=? AND bytes IS NOT NULL AND trashed_at IS NULL`).bind(id).first();
   if(!row)return;
   let body='';
   // A file that cannot be read is indexed as empty, so it is not retried on every pass.
   try{body=normalize(await fileText(env,row)).slice(0,keep);}catch{}
+  if(['document','presentation'].includes(row.kind))try{await markPictures(env,row,await readContent(env,row));}catch{}
+  // A PDF's words come from a browser (savePdfText), so reading it again here keeps them.
   await env.DB.prepare(`INSERT INTO library_text(item_id,revision,body,indexed_at) VALUES(?,?,?,?)
-    ON CONFLICT(item_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,indexed_at=excluded.indexed_at WHERE excluded.revision>=library_text.revision`)
-    .bind(row.id,row.revision,body,Date.now()).run();
+    ON CONFLICT(item_id) DO UPDATE SET revision=excluded.revision,body=CASE WHEN excluded.body='' AND ? THEN library_text.body ELSE excluded.body END,indexed_at=excluded.indexed_at
+    WHERE excluded.revision>=library_text.revision`)
+    .bind(row.id,row.revision,body,Date.now(),/\.pdf$/i.test(row.name)?1:0).run();
+}
+// Stores the words of a PDF upload. A PDF without words (a scan) is stored as a space, so it is not read again.
+export async function savePdfText(env,id,text){
+  const row=await env.DB.prepare(`SELECT revision,name FROM staff_library WHERE id=? AND kind IS NULL AND bytes IS NOT NULL AND trashed_at IS NULL`).bind(id).first();
+  if(!row||!/\.pdf$/i.test(row.name))throw new RequestError('Only PDFs are read this way.');
+  const body=normalize(text).slice(0,keep)||' ';
+  await env.DB.prepare(`INSERT INTO library_text(item_id,revision,body,indexed_at) VALUES(?,?,?,?)
+    ON CONFLICT(item_id) DO UPDATE SET revision=max(library_text.revision,excluded.revision),body=excluded.body,indexed_at=excluded.indexed_at`)
+    .bind(id,row.revision,body,Date.now()).run();
 }
 // After a save: index now unless this file was indexed in the last half minute. The scheduled pass catches up.
 export async function indexSoon(env,id){

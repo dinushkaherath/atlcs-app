@@ -232,6 +232,61 @@ function mount(content,editable,changed,select){
   const layout=value=>JSON.stringify([value.grid,value.sheet,(value.sheets??[]).map(tab=>[tab.id,tab.name,tab.grid])]);
   return {
     ready,
+    // Find and replace in cell values, across every sheet, for the editor's find bar. Formulas are found by their results
+    // but never replaced, so a replacement cannot break a calculation.
+    finder:(()=>{
+      let query='',matches=[],at=-1;
+      const fold=text=>String(text??'').toLowerCase();
+      const collect=()=>{
+        matches=[];
+        const needle=fold(query);
+        if(!needle)return;
+        book.getSheets().forEach((tab,s)=>{
+          const rows=tab.getLastRow()+1,cols=tab.getLastColumn()+1;
+          if(rows<1||cols<1)return;
+          tab.getRange(0,0,rows,cols).getValues().forEach((line,r)=>line.forEach((value,c)=>{
+            if(matches.length<5000&&fold(value).includes(needle))matches.push({s,r,c});
+          }));
+        });
+      };
+      const tabOf=m=>book.getSheets()[m.s];
+      const label=m=>m&&tabOf(m).getSheetName()+'!'+String.fromCharCode(65+m.c%26).replace(/^/,m.c>=26?String.fromCharCode(64+Math.floor(m.c/26)):'')+(m.r+1);
+      const report=()=>({count:matches.length,index:at,cell:label(matches[at])});
+      const show=()=>{
+        const m=matches[at];
+        if(!m)return;
+        const tab=tabOf(m);
+        if(book.getActiveSheet().getSheetId()!==tab.getSheetId())tab.activate();
+        tab.getRange(m.r,m.c).activate();
+        void api.executeCommand('sheet.command.scroll-to-cell',{range:{startRow:m.r,startColumn:m.c,endRow:m.r,endColumn:m.c}}).catch(()=>{});
+      };
+      const go=i=>{if(!matches.length)return report();at=(i+matches.length)%matches.length;show();return report();};
+      const swap=(m,text)=>{
+        const cell=tabOf(m).getRange(m.r,m.c);
+        if(cell.getFormula())return false;
+        const value=String(cell.getValue()??''),needle=fold(query);
+        let out='',from=0;
+        for(let i=fold(value).indexOf(needle);i>=0;i=fold(value).indexOf(needle,i+needle.length)){out+=value.slice(from,i)+text;from=i+needle.length;}
+        cell.setValue(out+value.slice(from));
+        return true;
+      };
+      return {
+        find(value){
+          query=value;collect();
+          const here=book.getActiveSheet().getSheetId(),index=book.getSheets().findIndex(tab=>tab.getSheetId()===here);
+          at=Math.max(0,matches.findIndex(m=>m.s>=index));
+          return matches.length?go(at):report();
+        },
+        next:()=>go(at+1),previous:()=>go(at-1),
+        replace(text){const m=matches[at];if(!m||!editable)return report();swap(m,text);collect();return go(Math.min(at,matches.length-1));},
+        replaceAll(text){
+          if(!editable)return {...report(),replaced:0};
+          let replaced=0;for(const m of matches)if(swap(m,text))replaced++;
+          collect();at=-1;return {...report(),replaced};
+        },
+        clear(){query='';matches=[];at=-1;}
+      };
+    })(),
     flush:()=>dirty?snapshot():null,
     finish:async()=>{if(book.isCellEditing())await book.endEditingAsync(true);},
     // The first sheet's calculated values, for CSV and Excel copies.

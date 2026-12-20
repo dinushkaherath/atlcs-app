@@ -10,6 +10,7 @@ import {Slice} from '@tiptap/pm/model';
 import {Aligned,Look,Tags,Scripts,useParser,StyledHeading,StyledParagraph,cleanPaste,fonts} from './styles.js';
 import {Pages,paginate} from './pages.js';
 import {changeLog} from './follow.js';
+import {Find,finder} from './find.js';
 export {fonts};
 const libraryId=src=>/^acs:([a-f0-9-]{36})$/.exec(src||'')?.[1];
 // Pictures pasted or dropped here are copied into the Team Library. Until then they are shown from where they came.
@@ -248,7 +249,7 @@ function shortenPictures(html){
   });
 }
 export const extensions=editable=>[StarterKit.configure({paragraph:false,heading:false,link:{openOnClick:!editable,autolink:false,protocols:['acs']}}),
-  StyledParagraph,StyledHeading.configure({levels:[1,2,3]}),Aligned,Look,Tags,Scripts,Markdown,TableKit.configure({table:false}),PlainTable,privateImage,PictureTag,Pages];
+  StyledParagraph,StyledHeading.configure({levels:[1,2,3]}),Aligned,Look,Tags,Scripts,Markdown,TableKit.configure({table:false}),PlainTable,privateImage,PictureTag,Pages,Find];
 export function mount(element,text,editable,changed,active,{paged=false,moved,copy,page:setup}={}){
   let dirty=false,frame;
   const mine=new Set(),log=changeLog();
@@ -518,6 +519,8 @@ export function mount(element,text,editable,changed,active,{paged=false,moved,co
       else if(selection().empty&&!editor.isActive('link'))chain.insertContent({type:'text',text:href,marks:[{type:'link',attrs:{href}}]}).run();
       else chain.setLink({href}).run();
     },
+    // Find and replace inside the open tab.
+    get finder(){return this._finder??=finder(editor);},
     command(cmd){
       const actions={bold:['toggleBold'],italic:['toggleItalic'],underline:['toggleUnderline'],bullet:['toggleBulletList'],ordered:['toggleOrderedList'],quote:['toggleBlockquote'],strike:['toggleStrike'],superscript:['toggleSuperscript'],subscript:['toggleSubscript'],table:['insertTable',{rows:3,cols:3,withHeaderRow:true}],addRow:['addRowAfter'],addColumn:['addColumnAfter'],removeTable:['deleteTable'],undo:['undo'],redo:['redo']};
       if(!actions[cmd])return false;

@@ -8,7 +8,7 @@ import {payload,json} from './http.js';
 import {atLeast,itemRole,libraryRoles,linkTokens,newLinkToken,rememberLink,requireFolder,requireRole,shareRoles,staffAccessLevels} from './library-access.js';
 import {notifyLibrary} from './library-notify.js';
 import {libraryComments,notifyFollowers} from './library-comments.js';
-import {indexItem,searchText} from './library-search.js';
+import {indexItem,savePdfText,searchText} from './library-search.js';
 import {readUploadForm} from './media-files.js';
 import {libraryUpload,maxLarge,maxDrive} from './library-uploads.js';
 import {saveFormSettings} from './library-forms.js';
@@ -21,6 +21,9 @@ const maxFile=25_000_000;
 const storedAs={text:'document',schedule:'spreadsheet',link:'spreadsheet',shortcut:'spreadsheet'};
 const key=id=>'staff-library-'+id;
 // Remembers the Google link an item was imported from, once the item exists (see library_sources).
+// Marks a picture as belonging to a document or presentation beside it, which hides it from folder lists.
+const attachTo=(db,item,owner,parent)=>db.prepare(`UPDATE staff_library SET attached_to=? WHERE id=? AND EXISTS(SELECT 1 FROM staff_library d
+  WHERE d.id=? AND d.kind IN ('document','presentation') AND d.trashed_at IS NULL AND ifnull(d.parent,'')=ifnull(?,''))`).bind(owner,item,owner,parent);
 const linkSource=(db,item,link,now)=>db.prepare(`INSERT INTO library_sources(file_id,link,linked_at) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM staff_library WHERE id=?)
   ON CONFLICT(file_id) DO UPDATE SET link=excluded.link`).bind(item,link,now,item);
 const missing=()=>{throw new RequestError('Library item unavailable.',404);};
@@ -268,10 +271,10 @@ async function operate(request,env,identity,id,ctx,tokens){
       if(!identity.email)throw new RequestError('Sign in to share.',401);
       return findPeople(db,identity,params.get('people'));
     }
-    const listing=!['people','policy','q','activity','editing','drive'].some(key=>params.has(key));
+    const listing=!['people','policy','q','activity','editing','drive','pdf-text'].some(key=>params.has(key));
     const listQuery=()=>query(`SELECT l.id,l.parent,l.name,coalesce(l.format,l.kind) AS kind,l.bytes,l.created_at,l.modified_at,l.trashed_at,l.revision,
       CASE WHEN l.format='link' THEN l.content->>'url' END AS link,CASE WHEN l.object_key LIKE 'gdrive-ref:%' THEN substr(l.object_key,12) END AS drive_ref,CASE WHEN l.format='shortcut' THEN l.content->>'target' END AS target,
-      src.link AS source,l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
+      src.link AS source,l.attached_to IS NOT NULL AS attached,l.color,l.labels,l.thumbnail,l.held_at,EXISTS(SELECT 1 FROM library_stars st WHERE st.item_id=l.id AND st.user_id=?) AS starred,l.creator=? AS mine,
       p.name AS modified_by,p.user_id AS modified_by_id,
       l.staff_access,l.link_access,l.link_token,EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id) AS has_shares,
       EXISTS(SELECT 1 FROM library_shares s WHERE s.item_id=l.id AND s.user_id=?) AS shared_with_me
@@ -284,6 +287,12 @@ async function operate(request,env,identity,id,ctx,tokens){
     const visible=[...roles].filter(([,access])=>access?.role).map(([key])=>key);
     if(params.has('policy'))return policyInfo(db,identity);
     if(params.has('q'))return searchText(db,params.get('q').slice(0,200),new Set(visible));
+    // PDFs this person can edit whose words nobody has read yet: the browser reads them, since the Worker cannot.
+    if(params.has('pdf-text')){
+      const {results}=await query(`SELECT l.id FROM staff_library l LEFT JOIN library_text t ON t.item_id=l.id WHERE l.kind IS NULL AND lower(l.name) LIKE '%.pdf'
+        AND l.bytes<=25000000 AND l.trashed_at IS NULL AND coalesce(l.object_key,'') NOT LIKE 'gdrive%' AND coalesce(t.body,'')='' ORDER BY coalesce(l.modified_at,l.created_at) DESC LIMIT 200`).all();
+      return json({ids:results.map(row=>row.id).filter(each=>atLeast(roles.get(each)?.role,'editor')).slice(0,20)});
+    }
     if(params.has('activity')){
       const item=params.get('item');
       if(item&&!roles.get(item)?.role)missing();
@@ -390,6 +399,8 @@ async function operate(request,env,identity,id,ctx,tokens){
     const item=crypto.randomUUID();
     // Items imported from a Google link keep it, so files made from Google files can be updated from them later.
     const source=sourceLink(upload?form.get('source'):body.source??body.google);
+    // A picture made for a document or presentation in the same folder belongs to it.
+    const attach=file&&String((upload?form.get('attach'):body.attach)??'').match(/^[a-f0-9-]{36}$/)?.[0]||null;
     if(reference){
       const now=Date.now();
       const result=await save(db,query(`INSERT INTO staff_library(id,parent,name,bytes,creator,created_at,object_key)
@@ -439,7 +450,7 @@ async function operate(request,env,identity,id,ctx,tokens){
         SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM staff_library WHERE id=? AND bytes IS NULL AND trashed_at IS NULL))
           AND (? IS NULL OR (SELECT coalesce(sum(bytes),0) FROM (SELECT coalesce(packed_bytes,bytes) AS bytes FROM staff_library WHERE (kind IS NULL AND bytes IS NOT NULL OR object_key IS NOT NULL) AND coalesce(object_key,'') NOT LIKE 'gdrive%' GROUP BY coalesce(object_key,id)))<=?)`,
         item,parent,name,bytes,user,now,storedAs[kind]??kind,storedAs[kind]?kind:null,pack.packed?null:content,digest,objectKey,pack.packed?.byteLength??null,parent,parent,capacity,capacity),
-        logCreated(db,user,item,name,file?'upload':imported?'import':'create',now),...(source?[linkSource(db,item,source,now)]:[]));
+        logCreated(db,user,item,name,file?'upload':imported?'import':'create',now),...(source?[linkSource(db,item,source,now)]:[]),...(attach?[attachTo(db,item,attach,parent)]:[]));
       if(!result.meta.changes)throw new RequestError('The folder or available storage changed. Refresh the Library.',409);
     }catch(error){
       if(objectKey===key(item)||pack.packed)await bucket.delete(objectKey);
@@ -455,6 +466,14 @@ async function operate(request,env,identity,id,ctx,tokens){
     if(action==='share'&&id)return shareItem(env,identity,id,ctx,body,tokens);
     if(action==='policy')return savePolicy(db,identity,body);
     // Records where a file uploaded in parts was imported from (a single request records it as it creates the file).
+    // The words of a PDF, read by a staff browser for searching inside files.
+    if(action==='text'&&id){
+      if(!identity.email)throw new RequestError('Sign in to change Library items.',401);
+      requireRole(await itemRole(db,identity,id,tokens),'editor');
+      if(typeof body.text!=='string'||body.text.length>400000)throw new RequestError('Send the text of a PDF.');
+      await savePdfText(env,id,body.text);
+      return json({ok:true});
+    }
     if(action==='source'&&id){
       if(!identity.email)throw new RequestError('Sign in to change Library items.',401);
       requireRole(await itemRole(db,identity,id,tokens),'editor');
@@ -511,6 +530,17 @@ async function operate(request,env,identity,id,ctx,tokens){
           SELECT id FROM staff_library WHERE id=? AND trashed_at IS NULL
           UNION SELECT c.id FROM staff_library c JOIN tree t ON c.parent=t.id WHERE c.trashed_at=?)
         UPDATE staff_library SET trashed_at=NULL,revision=revision+1 WHERE id IN (SELECT id FROM tree) AND trashed_at=?`,folder.id,folder.trashed_at,folder.trashed_at));
+    }
+    // A document's pictures move and go to trash with it, and come back with it.
+    const chosen=JSON.stringify(ids);
+    if(action==='move')inside.push(query(`UPDATE OR IGNORE staff_library SET parent=?,revision=revision+1 WHERE attached_to IN (SELECT value FROM json_each(?))
+      AND trashed_at IS NULL AND ifnull(parent,'')<>ifnull(?,'') AND attached_to IN (SELECT id FROM staff_library WHERE ifnull(parent,'')=ifnull(?,''))`,body.parent,chosen,body.parent,body.parent));
+    if(action==='trash')inside.push(query(`UPDATE staff_library SET trashed_at=?,revision=revision+1 WHERE attached_to IN (SELECT value FROM json_each(?)) AND trashed_at IS NULL
+      AND attached_to IN (SELECT id FROM staff_library WHERE trashed_at=?)`,values[0],chosen,values[0]));
+    if(action==='restore'){
+      const {results:owners}=await query(`SELECT id,trashed_at FROM staff_library WHERE id IN (SELECT value FROM json_each(?)) AND kind IN ('document','presentation') AND trashed_at IS NOT NULL`,chosen).all();
+      for(const owner of owners)inside.push(query(`UPDATE staff_library SET trashed_at=NULL,revision=revision+1 WHERE attached_to=? AND trashed_at=?
+        AND EXISTS(SELECT 1 FROM staff_library WHERE id=? AND trashed_at IS NULL)`,owner.id,owner.trashed_at,owner.id));
     }
     const result=await save(db,query(`WITH RECURSIVE chosen(id) AS (SELECT DISTINCT value FROM json_each(?)),
       ancestors(id,parent) AS (
