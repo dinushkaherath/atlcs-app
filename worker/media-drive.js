@@ -18,7 +18,9 @@ const referenced=`EXISTS(SELECT 1 FROM media_items m WHERE m.companion_video='${
 export const movedRecording=(db,key)=>db.prepare('SELECT key,size,mime,drive_id,md5 FROM media_drive WHERE key=? AND drive_id IS NOT NULL').bind(key).first();
 
 // Streams a moved recording from Drive with the same headers R2 copies get, so downloads can resume.
-export async function serveDriveRecording(request,env,row,fetcher=fetch){
+export const serveDriveRecording=(request,env,row,fetcher=fetch)=>serveDriveFile(request,env,row,'Google Drive could not provide this recording right now. Try the download again later.',fetcher);
+// Streams a file moved to Drive ({size,mime,drive_id,md5}), passing ranges through, with the Drive MD5 as a strong ETag.
+export async function serveDriveFile(request,env,row,message,fetcher=fetch){
   const etag=row.md5?'"'+row.md5+'"':null,ifRange=request.headers.get('if-range');
   const range=request.method==='GET'&&(!ifRange||ifRange===etag)?request.headers.get('range'):null;
   const headers=new Headers({'Content-Type':row.mime,'Accept-Ranges':'bytes','Cache-Control':'private, no-store',
@@ -29,7 +31,7 @@ export async function serveDriveRecording(request,env,row,fetcher=fetch){
   if(response.status===416){response.body?.cancel();headers.set('Content-Range','bytes */'+row.size);return new Response(null,{status:416,headers});}
   if(!response.ok){
     response.body?.cancel();
-    throw new RequestError('Google Drive could not provide this recording right now. Try the download again later.',response.status===404?404:503);
+    throw new RequestError(message,response.status===404?404:503);
   }
   for(const name of ['content-length','content-range'])if(response.headers.get(name))headers.set(name,response.headers.get(name));
   return new Response(response.body,{status:response.status,headers});
@@ -49,10 +51,20 @@ async function mediaFolder(env,fetcher){
   if(!made.ok||!folder.id)throw new Error('Google Drive could not make the Hear recordings folder');
   return folder.id;
 }
+// Whether the connected account has room for this many more bytes (shared drives and unlimited accounts report no limit).
+export async function driveHasRoom(env,fetcher,size){
+  const about=await driveFetch(env,fetcher,'/drive/v3/about?fields=storageQuota');
+  const quota=about.ok?(await about.json().catch(()=>({}))).storageQuota:null;
+  if(about.ok===false)about.body?.cancel();
+  return !(quota?.limit&&Number(quota.limit)-Number(quota.usage??0)<size);
+}
+// The hex MD5 R2 keeps for single-request uploads, or null (multipart uploads have none).
+export const r2md5=object=>object?.checksums?.md5?[...new Uint8Array(object.checksums.md5)].map(b=>b.toString(16).padStart(2,'0')).join(''):null;
 const fileName=(title,key)=>(String(title||'Recording').replace(/[\\/:*?"<>|]+/g,' ').trim().slice(0,150)||'Recording')+' · Video.'+(key.split('.')[1]||'mp4');
 
 // Sends the bytes after `row.sent` to the upload session, one part per request, until done or out of time.
-async function sendParts(env,row,{deadline,fetcher,part,parts}){
+// `table` is media_drive or shared_album_drive: both keep the R2 key in `key` and the progress in `sent` and `session`.
+export async function sendParts(env,row,{deadline,fetcher,part,parts,table='media_drive'}){
   let sent=row.sent;
   while(sent<row.size&&Date.now()<deadline&&parts.left-->0){
     const end=Math.min(row.size,sent+part),length=end-sent;
@@ -70,13 +82,13 @@ async function sendParts(env,row,{deadline,fetcher,part,parts}){
       response.body?.cancel();
       const range=response.headers.get('range')?.match(/bytes=0-(\d+)/);
       sent=range?Number(range[1])+1:0;
-      await env.DB.prepare('UPDATE media_drive SET sent=?,lease_until=? WHERE key=?').bind(sent,Date.now()+lease,row.key).run();
+      await env.DB.prepare(`UPDATE ${table} SET sent=?,lease_until=? WHERE key=?`).bind(sent,Date.now()+lease,row.key).run();
       continue;
     }
     if(response.status===200||response.status===201)return (await response.json().catch(()=>({}))).id??null;
     response.body?.cancel();
     if(response.status===404||response.status===410){
-      await env.DB.prepare('UPDATE media_drive SET session=NULL,sent=0 WHERE key=?').bind(row.key).run();
+      await env.DB.prepare(`UPDATE ${table} SET session=NULL,sent=0 WHERE key=?`).bind(row.key).run();
       throw new Error('The Google Drive upload session expired');
     }
     throw new Error('Google Drive answered '+response.status);
@@ -112,10 +124,7 @@ export async function moveRecordingsToDrive(env,now=Date.now(),{deadline=now+25_
     try{
       if(!row.session){
         // Stop before starting a file that would not fit in the connected account.
-        const about=await driveFetch(env,fetcher,'/drive/v3/about?fields=storageQuota');
-        const quota=about.ok?(await about.json().catch(()=>({}))).storageQuota:null;
-        if(about.ok===false)about.body?.cancel();
-        if(quota?.limit&&Number(quota.limit)-Number(quota.usage??0)<row.size)throw new Error('The connected Google Drive does not have room for this recording');
+        if(!await driveHasRoom(env,fetcher,row.size))throw new Error('The connected Google Drive does not have room for this recording');
         const title=row.title??(await db.prepare(`SELECT title FROM media_items WHERE companion_video=? LIMIT 1`).bind(contentPrefix+row.key).first())?.title;
         const folder=await mediaFolder(env,fetcher);
         const start=await driveFetch(env,fetcher,'/upload/drive/v3/files?uploadType=resumable&fields=id,size',{method:'POST',
@@ -133,8 +142,8 @@ export async function moveRecordingsToDrive(env,now=Date.now(),{deadline=now+25_
       const [info,original]=await Promise.all([
         driveFetch(env,fetcher,'/drive/v3/files/'+id+'?fields=id,size,md5Checksum,trashed,appProperties').then(r=>r.json().catch(()=>({}))),
         env.MEDIA_BUCKET.head(row.key)]);
-      const r2md5=original?.checksums?.md5?[...new Uint8Array(original.checksums.md5)].map(b=>b.toString(16).padStart(2,'0')).join(''):null;
-      if(info.trashed||Number(info.size)!==row.size||info.appProperties?.acsMedia!==row.key||r2md5&&info.md5Checksum!==r2md5)
+      const md5=r2md5(original);
+      if(info.trashed||Number(info.size)!==row.size||info.appProperties?.acsMedia!==row.key||md5&&info.md5Checksum!==md5)
         throw new Error('The Google Drive copy does not match the R2 copy');
       await db.prepare('UPDATE media_drive SET drive_id=?,md5=?,session=NULL,sent=size,error=NULL,moved_at=?,lease_until=0 WHERE key=?').bind(id,info.md5Checksum??null,Date.now(),row.key).run();
       await env.MEDIA_BUCKET.delete(row.key);

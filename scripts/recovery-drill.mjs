@@ -44,7 +44,8 @@ export async function drillRecoverySet(source,destination,password,{now=Date.now
         ...(tables.has('library_versions')?db.prepare(`SELECT coalesce(object_key,'staff-library-'||id) key FROM staff_library
           WHERE (object_key IS NOT NULL OR (kind IS NULL AND bytes IS NOT NULL)) AND coalesce(object_key,'') NOT LIKE 'gdrive%'
           UNION SELECT object_key FROM library_versions WHERE object_key IS NOT NULL`).all():[]),
-        ...(tables.has('shared_album_items')?db.prepare(`SELECT object_key key,size FROM shared_album_items
+        ...(tables.has('shared_album_items')?db.prepare(`SELECT object_key key,size FROM shared_album_items${tables.has('shared_album_drive')?
+            ' WHERE object_key NOT IN (SELECT key FROM shared_album_drive WHERE drive_id IS NOT NULL)':''}
           UNION ALL SELECT thumb_key key,NULL size FROM shared_album_items WHERE thumb_key IS NOT NULL
           UNION ALL SELECT display_key key,NULL size FROM shared_album_items WHERE display_key IS NOT NULL`).all():[]),
         ...(tables.has('media_documents')?db.prepare("SELECT 'media-document-'||id AS key,size FROM media_documents").all():[]),

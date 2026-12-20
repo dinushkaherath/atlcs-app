@@ -8,6 +8,7 @@ import {teamStorage} from './team-storage.js';
 import {inboxChoice} from './notification-delivery.js';
 import {sendPush} from './notifications.js';
 import {drainMediaDeletions} from './media-cleanup.js';
+import {archiveState,deleteAlbumFolder,fileNameFor,movedAlbumItem,serveAlbumOriginal,setArchived} from './album-drive.js';
 
 // Shared albums. A staff member creates an album and adds people as viewers, contributors or managers.
 // Only contributors, managers, the owner and administrators can upload. With audience 'community',
@@ -46,7 +47,7 @@ function meta(album,role,identity){
   return {id:album.id,title:album.title,description:album.description,audience:album.audience,revision:album.revision,
     cover:album.cover_item_id,createdAt:album.created_at,updatedAt:album.updated_at,role,
     owner:album.owner_id===identity.userId,canUpload:rank[role]>=rank.contributor,canManage:rank[role]>=rank.manager,
-    canDelete:role==='owner'};
+    canDelete:role==='owner',archived:Boolean(album.archived_at)};
 }
 
 const nameOf=value=>{
@@ -107,8 +108,8 @@ const sortOrders={
   added:'i.created_at DESC,i.id DESC','added-asc':'i.created_at ASC,i.id ASC',
   taken:'coalesce(i.taken_at,i.created_at) DESC,i.id DESC','taken-asc':'coalesce(i.taken_at,i.created_at) ASC,i.id ASC'
 };
-async function albumDetail(request,db,identity,access){
-  const {album,role}=access,params=new URL(request.url).searchParams;
+async function albumDetail(request,env,identity,access){
+  const db=env.DB,{album,role}=access,params=new URL(request.url).searchParams;
   const offset=Number(params.get('offset')||0),type=params.get('type')||'all',sort=params.get('sort')||'added',person=params.get('person')||'';
   if(!Number.isSafeInteger(offset)||offset<0||!['all','image','video','mine'].includes(type)||!sortOrders[sort]||(person&&!/^[\w-]{1,80}$/.test(person)))throw new RequestError('Invalid page.');
   const manager=rank[role]>=rank.manager;
@@ -129,7 +130,9 @@ async function albumDetail(request,db,identity,access){
   const items=results.slice(0,pageSize).map(row=>itemShape(row,identity,manager));
   return json({album:offset?undefined:{...meta(album,role,identity),ownerName:owner?.name||'',counts:count,people:list,
     tagged:tagged.results.map(row=>({userId:row.user_id,name:row.name||'ACS member',items:row.items,me:row.user_id===identity.userId})),
-    limits:{simple:maxSimple,large:maxLarge}},items,next:results.length>pageSize?offset+pageSize:null});
+    limits:{simple:maxSimple,large:maxLarge},
+    // Managers see where the album's Drive archive stands; the owner and administrators can start or stop it.
+    ...(rank[role]>=rank.manager?{archive:await archiveState(env,album)}:{})},items,next:results.length>pageSize?offset+pageSize:null});
 }
 
 async function createAlbum(request,db,identity){
@@ -410,8 +413,7 @@ export async function pruneAlbumUploads(env,now=Date.now()){
 }
 
 const contentDisposition=(name,mime)=>{
-  const extension={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/quicktime':'mov','video/webm':'webm'}[mime];
-  const file=extension&&!name.toLowerCase().endsWith('.'+extension)&&!(extension==='jpg'&&/\.jpe?g$/i.test(name))?name+'.'+extension:name;
+  const file=fileNameFor(name,mime);
   return 'attachment; filename="'+file.replace(/[^\x20-\x7e]|["\\]/g,'_')+'"; filename*=UTF-8\'\''+encodeURIComponent(file);
 };
 
@@ -564,12 +566,22 @@ async function itemRoute(request,env,ctx,identity,access,itemId,action){
     if(params.get('size')==='thumb'){
       const key=item.thumb_key??(item.mime.startsWith('image/')?item.object_key:null);
       const object=key&&await bucket?.get(key);
+      // A photo without a preview whose original is in the album's Drive archive.
+      const moved=!object&&key===item.object_key&&key&&await movedAlbumItem(db,key);
+      if(moved)return serveAlbumOriginal(request,env,moved);
       if(!object)throw new RequestError('No preview.',404);
       return new Response(request.method==='HEAD'?null:object.body,{headers:{'Content-Type':item.thumb_key?'image/jpeg':item.mime,
         'Cache-Control':'private, max-age=604800','Content-Security-Policy':"default-src 'none'",'X-Content-Type-Options':'nosniff'}});
     }
     const object=await bucket?.head(item.object_key);
-    if(!object)throw new RequestError('Photo not found.',404);
+    if(!object){
+      // Originals of archived albums are kept in Google Drive.
+      const moved=await movedAlbumItem(db,item.object_key);
+      if(!moved)throw new RequestError('Photo not found.',404);
+      const response=await serveAlbumOriginal(request,env,moved);
+      if(params.get('download')==='1')response.headers.set('Content-Disposition',contentDisposition(item.name,item.mime));
+      return response;
+    }
     const response=await serveMediaFile(request,bucket,item.object_key,{mime:item.mime,size:object.size,etag:object.httpEtag},'Photo not found.');
     if(params.get('download')==='1')response.headers.set('Content-Disposition',contentDisposition(item.name,item.mime));
     return response;
@@ -648,7 +660,7 @@ async function removeMany(request,env,ctx,identity,access){
   return json({removed:result[1].meta.changes});
 }
 
-// /api/albums[/<album>[/people|/remove|/items[/<item>[/thumb|/display|/social|/reaction|/comments|/tags]]|/uploads[/<upload>[/complete]]]]
+// /api/albums[/<album>[/people|/remove|/archive|/items[/<item>[/thumb|/display|/social|/reaction|/comments|/tags]]|/uploads[/<upload>[/complete]]]]
 export async function sharedAlbums(request,env,ctx,identity){
   const [, , ,id,section,sub,action]=new URL(request.url).pathname.split('/');
   const db=env.DB,method=request.method;
@@ -659,12 +671,13 @@ export async function sharedAlbums(request,env,ctx,identity){
   }
   const access=await albumAccess(db,identity,id);
   if(!section){
-    if(method==='GET')return albumDetail(request,db,identity,access);
+    if(method==='GET')return albumDetail(request,env,identity,access);
     if(method==='PUT')return updateAlbum(request,db,identity,access);
     if(method==='DELETE'){
       requireRole(access,'owner','Only the album owner or an administrator can delete the album.');
       await db.prepare('DELETE FROM shared_albums WHERE id=?').bind(id).run();
       ctx?.waitUntil?.(drainMediaDeletions(env));
+      if(access.album.archive_folder)ctx?.waitUntil?.(deleteAlbumFolder(env,access.album.archive_folder).catch(()=>{}));
       return json({ok:true});
     }
     throw new RequestError('Invalid method.',405);
@@ -688,6 +701,10 @@ export async function sharedAlbums(request,env,ctx,identity){
     throw new RequestError('Invalid method.',405);
   }
   if(section==='remove'&&method==='POST')return removeMany(request,env,ctx,identity,access);
+  if(section==='archive'&&method==='PUT'){
+    requireRole(access,'owner','Only the album owner or an administrator can archive the album.');
+    return json({archive:await setArchived(env,identity,access.album,(await payload(request)).archive)});
+  }
   if(section==='items'){
     if(!sub&&method==='POST')return simpleUpload(request,env,ctx,identity,access);
     return itemRoute(request,env,ctx,identity,access,sub,action);

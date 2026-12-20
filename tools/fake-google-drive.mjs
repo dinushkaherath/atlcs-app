@@ -52,8 +52,27 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
     // Lists folders this app made, matched by parent and an app property, as ACS asks for them.
     if(path==='/drive/v3/files'&&method==='GET'){
       if(!authorized)return reply({},{status:401});
-      const q=url.searchParams.get('q')??'',parent=q.match(/'([\w-]+)' in parents/)?.[1],prop=q.match(/key='(\w+)' and value='(\w+)'/);
+      const q=url.searchParams.get('q')??'',parent=q.match(/'([\w-]+)' in parents/)?.[1],prop=q.match(/key='(\w+)' and value='([\w-]+)'/);
       return reply({files:state.made.filter(f=>(!parent||f.parents?.includes(parent))&&(!prop||f.appProperties?.[prop[1]]===prop[2])).map(f=>({id:f.id}))});
+    }
+    // Small files in one request (multipart: metadata, then the bytes), as ACS writes album.csv.
+    if(path==='/upload/drive/v3/files'&&method==='POST'&&url.searchParams.get('uploadType')==='multipart'){
+      if(!authorized)return reply({},{status:401});
+      const boundary=request.headers.get('content-type')?.match(/boundary=(.+)$/)?.[1],text=await request.text();
+      const [, metaPart,bodyPart]=text.split('--'+boundary);
+      const meta=JSON.parse(metaPart.split('\r\n\r\n')[1]),content=bodyPart.slice(bodyPart.indexOf('\r\n\r\n')+4,-2);
+      if(meta.parents?.some(parent=>!state.made.some(folder=>folder.id===parent)&&!state.folderInfo.has(parent)))return reply({error:'parent not found'},{status:404});
+      const id='file'+String(++next).padStart(12,'0');
+      state.files.set(id,{id,name:meta.name,parents:meta.parents,appProperties:meta.appProperties,type:meta.mimeType,bytes:new TextEncoder().encode(content)});
+      return reply({id});
+    }
+    const replaced=path.match(/^\/upload\/drive\/v3\/files\/([\w-]+)$/)?.[1];
+    if(replaced&&method==='PATCH'){
+      if(!authorized)return reply({},{status:401});
+      const item=state.files.get(replaced);
+      if(!item)return reply({error:'not found'},{status:404});
+      item.bytes=new Uint8Array(await request.arrayBuffer());
+      return reply({id:item.id});
     }
     if(path==='/upload/drive/v3/files'&&method==='POST'){
       if(!authorized)return reply({},{status:401});
@@ -100,7 +119,16 @@ export function fakeDrive({email='acs@example.test',scope='https://www.googleapi
     if(file){
       if(!authorized)return reply({},{status:401});
       const item=state.files.get(file);
-      if(method==='DELETE'){state.deleted.push(file);state.files.delete(file);return new Response(null,{status:item?204:404});}
+      if(method==='DELETE'){
+        // Deleting a folder this app made deletes what is in it.
+        const folder=state.made.findIndex(made=>made.id===file);
+        if(folder>=0){
+          state.made.splice(folder,1);state.deleted.push(file);
+          for(const [id,child] of state.files)if(child.parents?.includes(file)){state.files.delete(id);state.deleted.push(id);}
+          return new Response(null,{status:204});
+        }
+        state.deleted.push(file);state.files.delete(file);return new Response(null,{status:item?204:404});
+      }
       if(!item)return reply({error:'not found'},{status:404});
       if(url.searchParams.get('alt')==='media'){
         const range=request.headers.get('range')?.match(/^bytes=(\d+)-(\d*)$/);

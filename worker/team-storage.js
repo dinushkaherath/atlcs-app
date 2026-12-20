@@ -2,6 +2,7 @@ import {groupId} from './http.js';
 import {publishedRecording} from './media-visibility.js';
 import {contentPrefix,recordingType} from './recording-uploads.js';
 import {mediaDriveSummary} from './media-drive.js';
+import {albumDriveSummary} from './album-drive.js';
 
 const limit=100_000_000_000;
 // Google Drive files are tracked against their own budget, separate from ACS storage.
@@ -99,13 +100,13 @@ export async function teamStorage(env,withFiles=false,ctx){
   const drive=env.DB.prepare(`SELECT coalesce(sum(bytes) FILTER(WHERE object_key LIKE 'gdrive:%'),0) AS bytes,
     coalesce(sum(bytes) FILTER(WHERE object_key LIKE 'gdrive-ref:%'),0) AS linked
     FROM (SELECT object_key,max(bytes) AS bytes FROM staff_library WHERE object_key LIKE 'gdrive%' GROUP BY object_key)`).first();
-  const [snapshot,{results,meta},driveRow,driveMedia]=await Promise.all([refreshStorage(env,Date.now(),ctx),totals,drive,mediaDriveSummary(env.DB)]);
+  const [snapshot,{results,meta},driveRow,driveMedia,driveAlbums]=await Promise.all([refreshStorage(env,Date.now(),ctx),totals,drive,mediaDriveSummary(env.DB),albumDriveSummary(env.DB)]);
   const database=meta?.size_after;
   if(!Number.isSafeInteger(database))throw new Error('Database size unavailable');
   const uploads=results[0].total,songbase=snapshot.songbase_bytes,media=snapshot.media_bytes;
   const versions=results[0].versions;
   const used=uploads+versions+results[0].external+media+songbase+database;
-  const storage={drive:driveRow?.bytes??0,driveLinked:driveRow?.linked??0,driveMedia,driveLimit,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
+  const storage={drive:driveRow?.bytes??0,driveLinked:driveRow?.linked??0,driveMedia,driveAlbums,driveLimit,versions,external:results[0].external,native:results[0].native,used,limit,uploads,database,songbase,media,available:Math.max(0,limit-used),scannedAt:snapshot.scanned_at,local:!env.SONGBASE_BUCKET};
   if(withFiles){
     const {results:moved}=await env.DB.prepare('SELECT key,size FROM media_drive WHERE drive_id IS NOT NULL').all();
     storage.files=await publishedFiles(env.DB,JSON.parse(snapshot.recording_sizes),Object.fromEntries(moved.map(row=>[row.key,row.size])));

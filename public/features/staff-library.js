@@ -196,7 +196,7 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
     const breakdown=[['Library uploads including trash',uploads],['Media recordings and outlines',storage.hear],
       ['Other media and private files',media-storage.hear],['Songbase',songbase],['Compressed ACS files',storage.external],['Database including small ACS files',database]];
     // Files kept in Google Drive have their own bar and budget; they are not part of ACS storage.
-    const uploaded=storage.drive??0,linked=storage.driveLinked??0,hearDrive=storage.driveMedia??{files:0,bytes:0,waiting:0,failed:0},inDrive=uploaded+linked+hearDrive.bytes,driveLimit=storage.driveLimit??10e12;
+    const uploaded=storage.drive??0,linked=storage.driveLinked??0,hearDrive=storage.driveMedia??{files:0,bytes:0,waiting:0,failed:0},albumDrive=storage.driveAlbums??{files:0,bytes:0,waiting:0,failed:0},inDrive=uploaded+linked+hearDrive.bytes+albumDrive.bytes,driveLimit=storage.driveLimit??10e12;
     const driveOpen=meter.querySelector('[data-drive-meter]')?.open;
     const driveBar=inDrive||data.drive?.connected?`<div class="library-storage-drive">
       <progress aria-label="Google Drive storage" max="${driveLimit}" value="${Math.min(inDrive,driveLimit)}"></progress>
@@ -204,9 +204,12 @@ export async function renderLibrary(content,dialogs,{detail,title,active,listen,
       <p>${inDrive>driveLimit?size(inDrive-driveLimit)+' over budget':remaining(driveLimit-inDrive)+' available'}. Not part of the 100 GB above.</p>
       <dl><div class="staff-row staff-between"><dt>Uploaded to Google Drive</dt><dd>${size(uploaded)}</dd></div>
       <div class="staff-row staff-between"><dt>Imported from Google Drive links</dt><dd>${size(linked)}</dd></div>
-      <div class="staff-row staff-between"><dt>Media recording videos, for downloads</dt><dd>${size(hearDrive.bytes)}</dd></div></dl>
+      <div class="staff-row staff-between"><dt>Media recording videos, for downloads</dt><dd>${size(hearDrive.bytes)}</dd></div>
+      <div class="staff-row staff-between"><dt>Archived shared album originals</dt><dd>${size(albumDrive.bytes)}</dd></div></dl>
       ${hearDrive.waiting?`<p>Moving ${hearDrive.waiting===1?'1 more recording video':hearDrive.waiting+' more recording videos'} here from ACS storage. The app plays them from YouTube.</p>`:''}
-      ${hearDrive.failed?`<p>${hearDrive.failed===1?'1 recording video':hearDrive.failed+' recording videos'} could not be moved and stay in ACS storage.</p>`:''}</details></div>`:'';
+      ${hearDrive.failed?`<p>${hearDrive.failed===1?'1 recording video':hearDrive.failed+' recording videos'} could not be moved and stay in ACS storage.</p>`:''}
+      ${albumDrive.waiting?`<p>Moving ${albumDrive.waiting===1?'1 more photo or video':albumDrive.waiting+' more photos and videos'} of archived albums here from ACS storage.</p>`:''}
+      ${albumDrive.failed?`<p>${albumDrive.failed===1?'1 album original':albumDrive.failed+' album originals'} could not be moved and stay in ACS storage.</p>`:''}</details></div>`:'';
     meter.innerHTML=`<progress aria-label="Total ACS storage" max="${limit}" value="${used}"></progress>
       <details ${open?'open':''}><summary>${size(used)} of 100 GB used</summary>
       <p>${used>limit?size(used-limit)+' over budget':remaining(available)+' available'}. Team Library uses ${size(uploads+storage.hear+storage.native)} including media recordings.</p>

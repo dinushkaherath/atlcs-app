@@ -523,7 +523,7 @@ function albumPage(view,id,startItem){
     if(!meta||!album.counts)return;
     const c=album.counts;
     meta.textContent=[c.photos+' '+(c.photos===1?'photo':'photos'),c.videos+' '+(c.videos===1?'video':'videos'),
-      c.contributors?'from '+c.contributors+' '+(c.contributors===1?'person':'people'):'',album.audience==='community'?'Visible to the ACS community':'Visible to people added',roleNames[album.role]].filter(Boolean).join(' · ');
+      c.contributors?'from '+c.contributors+' '+(c.contributors===1?'person':'people'):'',album.archived?'Archived in Google Drive':'',album.audience==='community'?'Visible to the ACS community':'Visible to people added',roleNames[album.role]].filter(Boolean).join(' · ');
   }
 
   // Items in grid order, so the viewer moves the way the grid reads.
@@ -921,8 +921,26 @@ function albumPage(view,id,startItem){
     }catch(error){notice(error.message);}
   }
 
+  // Archiving keeps the originals in the connected Google Drive; previews stay here, so the album works the same.
+  function archiveSection(){
+    const a=album.archive;
+    if(!a)return '';
+    const plural=(n,one,many)=>n===1?'1 '+one:n+' '+many;
+    let text;
+    if(a.archivedAt)text=(a.waiting?'Moving '+plural(a.waiting,'more photo or video','more photos and videos')+' to Google Drive'+(a.moved?'; '+a.moved+' '+(a.moved===1?'is':'are')+' there already.':'.')
+      :plural(a.moved,'original is','originals are')+' in Google Drive ('+sizeLabel(a.bytes)+').')+' Photos and videos added later move there too.'+
+      (a.failed?' '+plural(a.failed,'file','files')+' could not be moved and '+(a.failed===1?'stays':'stay')+' in ACS storage.':'');
+    else text=(a.moved?plural(a.moved,'original is','originals are')+' already in Google Drive. ':'')+
+      'Archiving keeps the original photos and videos in the connected Google Drive, in a folder named after the album with an album.csv of captions, dates, tags and comments. Previews stay here, so the album opens the same way and everyone keeps access.';
+    const action=!album.canDelete?'':a.archivedAt?'<button type="button" class="button outline" data-archive="off">Stop archiving</button>'
+      :a.driveConnected?'<button type="button" class="button outline" data-archive="on">'+icon('upload')+'Archive to Google Drive</button>'
+      :'<small class="muted">An administrator needs to connect Google Drive from the Team Library storage panel first.</small>';
+    return '<h3>Archive</h3><p class="muted" data-archive-text>'+esc(text)+'</p>'+
+      ((action||a.folder)?'<div class="staff-row">'+action+(a.folder?'<a class="button outline" href="'+esc(a.folder)+'" target="_blank" rel="noopener">Open folder in Google Drive</a>':'')+'</div>':'');
+  }
+
   function editSettings(opener){
-    const dialog=dialogShell('Album settings',albumForm(album)+(album.canDelete?'<hr><section class="stack"><h3>Delete album</h3><p class="muted">Deletes the album and every photo and video in it for everyone.</p><button type="button" class="button outline danger" data-delete>'+icon('trash')+'Delete album</button></section>':''));
+    const dialog=dialogShell('Album settings',albumForm(album)+(album.archive?'<hr><section class="stack" data-archive-section>'+archiveSection()+'</section>':'')+(album.canDelete?'<hr><section class="stack"><h3>Delete album</h3><p class="muted">Deletes the album and every photo and video in it for everyone.</p><button type="button" class="button outline danger" data-delete>'+icon('trash')+'Delete album</button></section>':''));
     const form=dialog.querySelector('form'),guard=protectInput(form),status=form.querySelector('[role=status]'),save=form.querySelector('[type=submit]');
     protectDialog(dialog,guard,{closeButton:form.querySelector('[data-cancel]')});
     form.onsubmit=async event=>{
@@ -941,6 +959,20 @@ function albumPage(view,id,startItem){
       }catch(error){status.textContent=error.message;}
       finally{save.disabled=false;}
     };
+    dialog.querySelector('[data-archive-section]')?.addEventListener('click',async event=>{
+      const button=event.target.closest('[data-archive]');
+      if(!button)return;
+      const on=button.dataset.archive==='on';
+      if(!await confirmAction(on?'Move the original photos and videos of “'+album.title+'” to Google Drive? It happens in the background over the next while. The album stays here for everyone, with its previews, captions and comments.'
+        :'Stop archiving “'+album.title+'”? Photos and videos added from now on stay in ACS storage; files already moved stay in Google Drive.',{label:on?'Archive':'Stop archiving'}))return;
+      button.disabled=true;
+      try{
+        const result=await api(base(album.id)+'/archive',jsonRequest('PUT',{archive:on}));
+        album={...album,archive:result.archive,archived:Boolean(result.archive.archivedAt)};
+        dialog.querySelector('[data-archive-section]').innerHTML=archiveSection();
+        drawMeta();notice(on?'Archiving to Google Drive.':'Archiving stopped.');
+      }catch(error){status.textContent=error.message;button.disabled=false;}
+    });
     dialog.querySelector('[data-delete]')?.addEventListener('click',async()=>{
       if(!await confirmAction('Delete “'+album.title+'” and all '+(album.counts.total)+' photos and videos in it? Everyone loses access, and this cannot be undone.',{label:'Delete album',danger:true}))return;
       try{await api(base(album.id),{method:'DELETE'});guard.saved();dialog.close();notice('Album deleted.');location.hash='#albums';}
