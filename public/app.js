@@ -205,7 +205,9 @@ document.addEventListener('keydown',event=>{
   if(openDialog&&openDialog!==dialog)return;
   const target=event.target;
   const searchShortcut=(event.metaKey||event.ctrlKey)&&!event.shiftKey&&event.key.toLowerCase()==='f';
-  if(searchShortcut&&!keyboardShortcutTargetIsEditable(target)){
+  // Single-line fields (page search boxes) have no find of their own, so Cmd/Ctrl+F opens app search there too;
+  // multi-line text and rich editors keep the browser's find.
+  if(searchShortcut&&(!keyboardShortcutTargetIsEditable(target)||target instanceof HTMLInputElement)){
     event.preventDefault();
     search.open();
     return;
