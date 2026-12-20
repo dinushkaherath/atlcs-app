@@ -5,6 +5,11 @@
 // With zoomable false (videos) only those swipes and taps remain, and a tap is reported at once.
 const tapSlop=10,tapTime=300,doubleSlop=30,axisSlop=8;
 const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+// One two-finger sideways swipe moves one item. A trackpad keeps sending wheel events for a second or
+// so after the fingers lift, and each item gets a new stage, so the swipe is tracked here across
+// stages: a new swipe starts only once the wheel has been quiet for a moment.
+const wheelQuiet=220,wheelDistance=90;
+const wheel={sum:0,last:0,done:false};
 
 export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwipeDrag,onSwipe,onDismissDrag,onDismiss,onSwipeUp,onTap}={}){
   let natural={width:width||0,height:height||0},fit={x:0,y:0,w:0,h:0},box={w:0,h:0};
@@ -14,7 +19,7 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
   // size it is shown instead of enlarging the bitmap it drew at fit size (which looked blurry when zoomed).
   let base=1,sharpTimer=0;
   const pointers=new Map();
-  let gesture=null,lastTap=null,tapTimer=0,wheelSwipe=0,wheelTimer=0,safariStart=null;
+  let gesture=null,lastTap=null,tapTimer=0,safariStart=null;
 
   function measure(){
     box={w:frame.clientWidth,h:frame.clientHeight};
@@ -209,9 +214,12 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
       tx=clampTo(tx-event.deltaX*unit,x);ty=clampTo(ty-event.deltaY*unit,y);paint(false);return;
     }
     if(Math.abs(event.deltaX)>Math.abs(event.deltaY)){
-      wheelSwipe+=event.deltaX*unit;
-      clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>{wheelSwipe=0;},220);
-      if(Math.abs(wheelSwipe)>90){const direction=wheelSwipe>0?1:-1;wheelSwipe=Infinity*direction;onSwipe?.(direction);}
+      const now=performance.now();
+      if(now-wheel.last>wheelQuiet){wheel.sum=0;wheel.done=false;}
+      wheel.last=now;
+      if(wheel.done)return;
+      wheel.sum+=event.deltaX*unit;
+      if(Math.abs(wheel.sum)>wheelDistance){wheel.done=true;onSwipe?.(wheel.sum>0?1:-1);}
     }
   },{passive:false});
   // Safari on a Mac reports trackpad pinches as gesture events instead of wheel events.
@@ -231,6 +239,6 @@ export function zoomStage(frame,layer,{width,height,zoomable=true,onChange,onSwi
     get zoomed(){return scale>1.01;},
     // CSS pixels across the picture at fit size, for working out how much detail the current zoom shows.
     get fitWidth(){return fit.w;},
-    destroy(){resize.disconnect();stopInertia();clearTimeout(sharpTimer);clearTimeout(tapTimer);clearTimeout(wheelTimer);}
+    destroy(){resize.disconnect();stopInertia();clearTimeout(sharpTimer);clearTimeout(tapTimer);}
   };
 }

@@ -1,6 +1,9 @@
 import {keyboardShortcutsEnabled} from './ui.js';
 let storyCleanup=()=>{};
-let wheelAt=-Infinity;
+// One two-finger sideways swipe moves once: a trackpad keeps sending wheel events after the fingers
+// lift, so a new swipe starts only after the wheel has been quiet for a moment.
+const wheelQuiet=220;
+let wheelLast=-Infinity,wheelDone=false;
 export function stopStoryPlayback({keepMedia=false}={}){storyCleanup(keepMedia);storyCleanup=()=>{};}
 const holdDelay=350,swipeDistance=55,tapSlop=12;
 export function wireStoryPlayback(panel,item,previous,next,main,go=r=>{location.hash=r?'glimmers/'+r.id:'glimmers/browse';},swipe=()=>{},{ready=()=>true}={}) {
@@ -282,7 +285,15 @@ export function wireStoryPlayback(panel,item,previous,next,main,go=r=>{location.
   }
   media.addEventListener('contextmenu',e=>e.preventDefault(),{signal});
   media.addEventListener('dragstart',e=>e.preventDefault(),{signal});
-  panel.addEventListener('wheel',e=>{if(Math.abs(e.deltaX)<25||Math.abs(e.deltaX)<Math.abs(e.deltaY)||Date.now()-wheelAt<500||pointer?.held||blocked())return;e.preventDefault();wheelAt=Date.now();const direction=e.deltaX>0?1:-1;swipe(direction);},{signal,passive:false});
+  panel.addEventListener('wheel',e=>{
+    if(Math.abs(e.deltaX)<Math.abs(e.deltaY))return;
+    const now=performance.now();
+    if(now-wheelLast>wheelQuiet)wheelDone=false;
+    wheelLast=now;
+    if(wheelDone){e.preventDefault();return;}
+    if(Math.abs(e.deltaX)<25||pointer?.held||blocked())return;
+    e.preventDefault();wheelDone=true;swipe(e.deltaX>0?1:-1);
+  },{signal,passive:false});
   document.addEventListener('keydown',e=>{if(!keyboardShortcutsEnabled()||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||blocked()||e.target?.matches?.('button,a,summary'))return;const authorDirection=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(authorDirection){e.preventDefault();swipe(authorDirection);return;}const direction=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0;const target=direction&&adjacent(direction);if(target){e.preventDefault();go(target,direction);}},{signal});
   function cleanup(keepMedia=false){
     clearPointer();stopFrame();clearTimeout(resumeProbe);resetVideoAttempt();controller.abort();
